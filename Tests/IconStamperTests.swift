@@ -293,6 +293,33 @@ final class IconStamperTests: XCTestCase {
         XCTAssertEqual(try readAttribute(.finderInfo, at: flagged), info)
     }
 
+    func testApplyContinuesAfterVerifiedUnchangedOrphanRemovalFailure() throws {
+        let parent = try makeTempDir("orphan-removal-failure")
+        let first = try writeRAF(in: parent, name: "orphan.RAF")
+        let second = try writeRAF(in: parent, name: "later.RAF")
+        let marker = Data("icon".utf8)
+        try setXAttr(StampAttribute.marker.rawValue, marker, at: first)
+        var info = Data(count: 32)
+        info[9] = 0x02
+        try setXAttr(StampAttribute.finderInfo.rawValue, info, at: first)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: first.path)
+        var io = StampIO.live
+        io.removeAttribute = { fd, name in
+            if name == .marker { throw POSIXError(.EACCES) }
+            try StampIO.live.removeAttribute(fd, name)
+        }
+
+        let report = IconStamper.stamp(files: [first, second], denylist: [], allowSidecars: false, io: io)
+
+        XCTAssertEqual(report.failedFiles, [first.lastPathComponent])
+        XCTAssertEqual(report.stamped, 1, report.message)
+        XCTAssertEqual(try readAttribute(.marker, at: first), marker)
+        XCTAssertEqual(try readAttribute(.finderInfo, at: first), info)
+        XCTAssertNil(try readAttribute(.resourceFork, at: first))
+        XCTAssertEqual(posixMode(first), 0o444)
+        try assertCurrentStamp(second)
+    }
+
     func testClearRechecksOrphanedMarkerAfterWriteAccessIsPrepared() throws {
         let url = try writeRAF(in: try makeTempDir("orphan-replaced"))
         let replacement = Data("changed".utf8)

@@ -453,7 +453,7 @@ enum IconStamper {
             return nil
         }
         if let marker = try io.readAttribute(file.fd, .marker) {
-            guard try removeOrphanedMarker(marker, from: file, io: io) else { return nil }
+            guard try removeOrphanedMarker(marker, from: file, io: io, applyingAt: url) else { return nil }
         }
         let after = try IconStampPolicy.finderInfo(before, customIcon: true)
         let marker = StampMarker.record(for: fork)
@@ -570,17 +570,18 @@ enum IconStamper {
         }
     }
 
-    private static func removeOrphanedMarker(_ marker: Data, from file: StampFile, io: StampIO) throws -> Bool {
-        guard StampMarker(marker) != .unknown, try markerIsOrphaned(marker, on: file, io: io) else {
-            return false
-        }
+    private static func removeOrphanedMarker(
+        _ marker: Data, from file: StampFile, io: StampIO, applyingAt url: URL? = nil
+    ) throws -> Bool {
+        guard StampMarker(marker) != .unknown else { return false }
+        let info = try IconStampPolicy.finderInfo(at: file, io: io)
+        guard try markerIsOrphaned(marker, on: file, info: info, io: io) else { return false }
         return try file.withOwnerWrite(io: io) {
-            try removeMarkerIfOrphaned(marker, from: file, io: io)
+            try removeMarkerIfOrphaned(marker, from: file, io: io, applyingAt: url)
         }
     }
 
-    private static func markerIsOrphaned(_ marker: Data, on file: StampFile, io: StampIO) throws -> Bool {
-        let info = try IconStampPolicy.finderInfo(at: file, io: io)
+    private static func markerIsOrphaned(_ marker: Data, on file: StampFile, info: Data?, io: StampIO) throws -> Bool {
         guard info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true,
               try io.readAttribute(file.fd, .resourceFork) == nil else {
             return false
@@ -588,15 +589,31 @@ enum IconStamper {
         return try io.readAttribute(file.fd, .marker) == marker
     }
 
-    private static func removeMarkerIfOrphaned(_ marker: Data, from file: StampFile, io: StampIO) throws -> Bool {
-        guard try markerIsOrphaned(marker, on: file, io: io) else { return false }
+    private static func removeMarkerIfOrphaned(
+        _ marker: Data, from file: StampFile, io: StampIO, applyingAt url: URL? = nil
+    ) throws -> Bool {
+        let companionWasAbsent = try url.map(io.sidecarExists) == false
+        let info = try IconStampPolicy.finderInfo(at: file, io: io)
+        guard try markerIsOrphaned(marker, on: file, info: info, io: io) else { return false }
         do {
             try io.removeAttribute(file.fd, .marker)
         } catch {
-            throw IconStampError.incomplete("The remaining stamp marker could not be removed.", error)
+            let message = "The remaining stamp marker could not be removed."
+            // Apply can continue only when the failed removal left the known
+            // marker and its surroundings intact. Clear may have changed them.
+            if let url, companionWasAbsent, (try? io.sidecarExists(url)) == false,
+               (try? IconStampPolicy.finderInfo(at: file, io: io) == info) == true,
+               (try? markerIsOrphaned(marker, on: file, info: info, io: io)) == true {
+                throw IconStampError.denied("\(message) \(error.localizedDescription)")
+            }
+            throw IconStampError.incomplete(message, error)
         }
-        guard try io.readAttribute(file.fd, .marker) == nil else {
-            throw IconStampError.denied("Could not verify removal of the stamp marker.")
+        do {
+            guard try io.readAttribute(file.fd, .marker) == nil else {
+                throw IconStampError.denied("The stamp marker is still present.")
+            }
+        } catch {
+            throw IconStampError.incomplete("Could not verify removal of the stamp marker.", error)
         }
         return true
     }
