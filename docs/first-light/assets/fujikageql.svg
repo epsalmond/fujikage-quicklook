@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>FujikageQL — First light</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#152550"/>
+      <stop offset=".38" stop-color="#455498"/>
+      <stop offset=".66" stop-color="#ad76a0"/>
+      <stop offset=".86" stop-color="#fa8b78"/>
+      <stop offset="1" stop-color="#ffbd76"/>
+    </linearGradient>
+    <radialGradient id="haze" cx=".5" cy=".86" r=".54">
+      <stop stop-color="#ffab56" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#ff9a59" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#58ceea"/><stop offset=".36" stop-color="#147bba"/><stop offset=".8" stop-color="#0b2e65"/><stop offset="1" stop-color="#071936"/>
+    </linearGradient>
+    <linearGradient id="reflection" x2="0" y2="1">
+      <stop stop-color="#0a2548"/><stop offset=".68" stop-color="#0a3a6e" stop-opacity=".66"/><stop offset="1" stop-color="#0b518e" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fffde7"/><stop offset=".5" stop-color="#ffefb3"/><stop offset="1" stop-color="#ffd372"/>
+    </linearGradient>
+    <linearGradient id="summit" x2="0" y2="1">
+      <stop stop-color="#0d1330"/><stop offset="1" stop-color="#080f25"/>
+    </linearGradient>
+    <clipPath id="tile"><path d="M512 0C752 0 840 0 916 52C972 90 1003 143 1016 224C1024 278 1024 373 1024 512S1024 746 1016 800C1003 881 972 934 916 972C840 1024 752 1024 512 1024S184 1024 108 972C52 934 21 881 8 800C0 746 0 651 0 512S0 278 8 224C21 143 52 90 108 52C184 0 272 0 512 0Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="536" fill="url(#sky)"/>
+    <rect width="1024" height="536" fill="url(#haze)"/>
+    <circle cx="512" cy="338" r="207" fill="url(#sun)"/>
+    <rect y="536" width="1024" height="488" fill="url(#lake)"/>
+    <path d="M64 536Q310 448 441 270H583Q714 448 960 536Z" fill="url(#summit)"/>
+    <path d="M64 536Q310 624 441 802H583Q714 624 960 536Z" fill="url(#reflection)"/>
+  </g>
+</svg>

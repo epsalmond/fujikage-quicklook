@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FujikageQL • First light</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<div class="wallpaper" aria-hidden="true"></div>
+<main id="stage">
+  <div id="window" aria-label="FujikageQL"></div>
+  <button id="restore-window" class="btn large" data-go="restore-window" hidden>Restore FujikageQL</button>
+</main>
+<div id="overlay" hidden></div>
+<div id="announcement" class="visually-hidden" role="status"></div>
+<nav class="proof" aria-label="Prototype controls"><span class="proof-name">Interactive proof</span><i></i>
+<select aria-label="Jump to a screen" id="jump"><option value="" disabled selected>Jump to…</option><option value="home">First launch</option><option value="worked">Finder works</option><option value="help">Troubleshooting</option><option value="image">Direct preview</option><option value="folders">Finder icons</option><option value="local">Local folder</option><option value="network">SMB folder</option><option value="external">exFAT folder</option><option value="offline">Folder access needed</option><option value="run">In progress</option><option value="result">Partial result</option></select>
+<i></i><button data-go="brand">App icon</button><i></i><button data-go="theme" id="theme" aria-label="Change appearance"></button><button data-go="reset" title="Reset proof" aria-label="Reset proof" id="reset"></button>
+</nav>
+<script src="app.js"></script></body></html>
