@@ -8,7 +8,7 @@ FujikageQL processes Fujifilm RAF files on your Mac. It reads the JPEG preview e
 
 ## Local settings and diagnostics
 
-The app saves selected folders, excluded folders, their paths, security-scoped bookmarks, the “Allow ._ metadata files” setting, and recent operation notes in local app settings. Bookmarks let the sandboxed app access folders you selected in later sessions. “Remove from list” removes that saved folder entry; it does not delete the folder or remove applied thumbnails.
+The app saves selected folders, excluded folders, their paths, security-scoped bookmarks, and recent operation notes in local app settings. The “Allow ._ metadata files” permission stays in memory for the selected folder on its current mounted volume and expires when the app session ends or the volume is unmounted. Bookmarks let the sandboxed app access folders you selected in later sessions. “Remove from list” removes that saved folder entry; it does not delete the folder or remove applied thumbnails.
 
 The host app writes local diagnostic messages to macOS logging and to:
 
@@ -20,9 +20,9 @@ These messages can include file names, full folder paths, filesystem details, op
 
 ## Changes to selected files
 
-Previewing a RAF does not write to it. “Apply thumbnails” writes a custom Finder icon using Finder metadata and a resource fork, stored as extended attributes where supported, plus the `com.epsalmond.fujikage.stamp` marker. On some volumes this metadata can be stored in an AppleDouble `._` file beside the RAF. The “Allow ._ metadata files” option controls whether the app permits those files on volumes it would otherwise skip or probe.
+Previewing a RAF does not write to it. “Apply thumbnails” writes a custom Finder icon using Finder metadata and a resource fork, stored as extended attributes where supported, plus the `com.epsalmond.fujikage.stamp` marker. On some volumes this metadata can be stored in an AppleDouble `._` file beside the RAF. The “Allow ._ metadata files” option controls whether the app permits sidecars. Before applying thumbnails, the app tests writing and removing the icon and marker on a temporary file in the selected folder and verifies cleanup.
 
-Applying or removing thumbnails does not rewrite the RAF image data. For a file without owner-write permission, the app may temporarily add that permission to write metadata, then restore the original mode. “Remove applied thumbnails” uses the FujikageQL marker to identify applied icons and any sidecar it created. Metadata attached to a photo can travel with it when you copy or share the file.
+Applying or removing thumbnails does not rewrite the RAF image data. For a file without owner-write permission, the app may temporarily add that permission to write metadata, then restore the original mode. “Remove applied thumbnails” compares the current icon’s resource fork to a digest in the FujikageQL marker. Stamps without a digest, replacement icons, and unreadable metadata stay in place. A `._` file can remain after removal, preserving any other metadata it stores. Metadata attached to a photo can travel with it when you copy or share the file.
 
 ## Files and websites outside the app
 
