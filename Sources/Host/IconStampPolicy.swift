@@ -1,18 +1,37 @@
+import CryptoKit
 import Darwin
 import Foundation
 
 /// `kHasCustomIcon` in `FileInfo.finderFlags`. FinderInfo xattr is big-endian.
 private let finderInfoCustomIconFlag: UInt16 = 0x0400
 private let finderInfoFlagOffset = 8
-private let finderInfoXAttr = "com.apple.FinderInfo"
+enum StampAttribute: String, Sendable {
+    case finderInfo = "com.apple.FinderInfo"
+    case resourceFork = "com.apple.ResourceFork"
+    case marker = "com.epsalmond.fujikage.stamp"
+}
 
-/// Provenance for Clear. Written next to the icon so Clear only removes icons
-/// FujikageQL put there, and only deletes a `._` sidecar it created.
-private let stampMarkerXAttr = "com.epsalmond.fujikage.stamp"
+enum StampMarker: Equatable, Sendable {
+    case legacy
+    case unknown
+    case icon(Data)
 
-enum StampMarker: String, Equatable, Sendable {
-    case icon
-    case iconAndSidecar = "icon+sidecar"
+    private static let prefix = Data("v2:".utf8)
+
+    init(_ bytes: Data) {
+        if bytes == Data("icon".utf8) || bytes == Data("icon+sidecar".utf8) {
+            self = .legacy
+        } else if bytes.count == Self.prefix.count + SHA256.Digest.byteCount,
+                  bytes.starts(with: Self.prefix) {
+            self = .icon(Data(bytes.dropFirst(Self.prefix.count)))
+        } else {
+            self = .unknown
+        }
+    }
+
+    static func record(for fork: Data) -> Data {
+        prefix + Data(SHA256.hash(data: fork))
+    }
 }
 
 enum VolumeKind: Equatable, Sendable {
@@ -104,39 +123,37 @@ enum IconStampPolicy {
         return flags & finderInfoCustomIconFlag != 0
     }
 
-    static func hasCustomIcon(at url: URL) -> Bool {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
-            var buf = [UInt8](repeating: 0, count: 32)
-            let n = getxattr(path, finderInfoXAttr, &buf, buf.count, 0, 0)
-            guard n >= finderInfoFlagOffset + 2 else { return false }
-            return hasCustomIcon(finderInfo: Data(buf.prefix(Int(n))))
-        } ?? false
+    static func finderInfo(_ data: Data?, customIcon: Bool) throws -> Data {
+        var info = data ?? Data(count: 32)
+        guard info.count == 32 else {
+            throw IconStampError.denied("Finder metadata has an unexpected size.")
+        }
+        let mask = UInt8(finderInfoCustomIconFlag >> 8)
+        if customIcon {
+            info[finderInfoFlagOffset] |= mask
+        } else {
+            info[finderInfoFlagOffset] &= ~mask
+        }
+        return info
     }
 
-    static func stampMarker(at url: URL) -> StampMarker? {
-        url.withUnsafeFileSystemRepresentation { path -> StampMarker? in
-            guard let path else { return nil }
-            var buf = [UInt8](repeating: 0, count: 64)
-            let n = getxattr(path, stampMarkerXAttr, &buf, buf.count, 0, 0)
-            guard n > 0, let raw = String(bytes: buf.prefix(Int(n)), encoding: .utf8) else { return nil }
-            return StampMarker(rawValue: raw)
+    static func finderInfo(at file: StampFile, io: StampIO) throws -> Data? {
+        let data = try io.readAttribute(file.fd, .finderInfo)
+        guard data == nil || data?.count == 32 else {
+            throw IconStampError.denied("Finder metadata has an unexpected size.")
+        }
+        return data
+    }
+
+    static func hasCustomIcon(at url: URL) throws -> Bool {
+        try StampFile.withOpen(url) { file in
+            try finderInfo(at: file, io: .live).map(hasCustomIcon(finderInfo:)) ?? false
         }
     }
 
-    @discardableResult
-    static func setStampMarker(_ marker: StampMarker, at url: URL) -> Bool {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
-            let bytes = Array(marker.rawValue.utf8)
-            return setxattr(path, stampMarkerXAttr, bytes, bytes.count, 0, 0) == 0
-        } ?? false
-    }
-
-    static func removeStampMarker(at url: URL) {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return }
-            _ = removexattr(path, stampMarkerXAttr, 0)
+    static func stampMarker(at url: URL) throws -> StampMarker? {
+        try StampFile.withOpen(url) { file in
+            try StampIO.live.readAttribute(file.fd, .marker).map(StampMarker.init)
         }
     }
 }

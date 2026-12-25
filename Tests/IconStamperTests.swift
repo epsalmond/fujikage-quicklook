@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import XCTest
+import os
 @testable import FujikageQL
 
 final class IconStamperTests: XCTestCase {
@@ -13,8 +14,8 @@ final class IconStamperTests: XCTestCase {
         XCTAssertEqual(first.stamped, 1)
         XCTAssertEqual(first.alreadyStamped, 0)
         XCTAssertEqual(try Data(contentsOf: url), before)
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .icon)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        try assertCurrentStamp(url)
 
         let second = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false)
         XCTAssertEqual(second.stamped, 0)
@@ -23,12 +24,24 @@ final class IconStamperTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), before)
     }
 
+    func testAppKitResolvesTheAppliedIconAndRestoresTheOriginal() throws {
+        let url = try writeRAF(in: try makeTempDir("resolved-icon"))
+        let original = try XCTUnwrap(NSWorkspace.shared.icon(forFile: url.path).tiffRepresentation)
+        let applied = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false)
+        XCTAssertEqual(applied.stamped, 1, applied.notes.joined())
+        let custom = try XCTUnwrap(NSWorkspace.shared.icon(forFile: url.path).tiffRepresentation)
+        XCTAssertNotEqual(custom, original)
+        XCTAssertEqual(IconStamper.clear(files: [url], denylist: []).cleared, 1)
+        let cleared = try XCTUnwrap(NSWorkspace.shared.icon(forFile: url.path).tiffRepresentation)
+        XCTAssertEqual(cleared, original)
+    }
+
     func testStampSkipsWhenFinderInfoAlreadyHasCustomIcon() throws {
         let url = try writeRAF(in: try makeTempDir("skip"), width: 8, height: 8)
         var info = Data(count: 32)
         info[8] = 0x04
         try setXAttr("com.apple.FinderInfo", info, at: url)
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
 
         let before = try Data(contentsOf: url)
         let report = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false)
@@ -43,7 +56,7 @@ final class IconStamperTests: XCTestCase {
         let report = IconStamper.stamp(files: [url], denylist: [dir.path], allowSidecars: false)
         XCTAssertEqual(report.skipped, 1)
         XCTAssertEqual(report.stamped, 0)
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
     }
 
     func testClearRemovesOnlyOurIcon() throws {
@@ -57,86 +70,227 @@ final class IconStamperTests: XCTestCase {
         let cg = try XCTUnwrap(RAFEmbeddedJPEG.thumbnailImage(fromJPEG: try makeJPEG(width: 8, height: 8), maxPixelSize: 8))
         let foreign = NSImage(cgImage: cg, size: NSSize(width: 8, height: 8))
         XCTAssertTrue(NSWorkspace.shared.setIcon(foreign, forFile: theirs.path, options: []))
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: theirs))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: theirs))
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: theirs))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: theirs))
 
         let report = IconStamper.clear(files: [ours, theirs, bare], denylist: [])
         XCTAssertEqual(report.cleared, 1)
         XCTAssertEqual(report.notOurs, 1)
         XCTAssertEqual(report.failed, 0)
         XCTAssertEqual(report.summary, "cleared 1, not ours 1.")
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: ours))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: ours))
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: theirs), "foreign icon must survive Clear")
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: ours))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: ours))
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: theirs), "foreign icon must survive Clear")
     }
 
-    func testClearDeletesSidecarOnlyWhenMarkerSaysWeCreatedIt() throws {
-        let dir = try makeTempDir("sidecar")
-        let keep = try writeRAF(in: dir, name: "DSCF0001.RAF")
-        let drop = try writeRAF(in: dir, name: "DSCF0002.RAF")
-        let keepSidecar = IconStampPolicy.appleDoubleSidecar(for: keep)
-        let dropSidecar = IconStampPolicy.appleDoubleSidecar(for: drop)
-        try Data([0x00, 0x05, 0x16, 0x07]).write(to: keepSidecar)
-        try Data([0x00, 0x05, 0x16, 0x07]).write(to: dropSidecar)
-        XCTAssertEqual(IconStamper.stamp(files: [keep, drop], denylist: [], allowSidecars: true).stamped, 2)
-        // On APFS the stamp never creates a sidecar, so force the marker states.
-        XCTAssertTrue(IconStampPolicy.setStampMarker(.icon, at: keep))
-        XCTAssertTrue(IconStampPolicy.setStampMarker(.iconAndSidecar, at: drop))
+    func testClearPreservesAReplacementIcon() throws {
+        let url = try writeRAF(in: try makeTempDir("replacement"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+        let replacement = try XCTUnwrap(NSImage(named: NSImage.cautionName))
+        XCTAssertTrue(NSWorkspace.shared.setIcon(replacement, forFile: url.path, options: []))
 
-        let report = IconStamper.clear(files: [keep, drop], denylist: [])
-        XCTAssertEqual(report.cleared, 2)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: keepSidecar.path), "pre-existing sidecar must survive")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dropSidecar.path))
+        let report = IconStamper.clear(files: [url], denylist: [])
+        XCTAssertEqual(report.cleared, 0)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertFalse(report.notes.isEmpty)
     }
 
-    func testFailedClearPreservesOwnershipAndSidecarForRetry() throws {
+    func testClearPreservesLaterSidecarAndOtherAttributes() throws {
+        let url = try writeRAF(in: try makeTempDir("sidecar"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: true, io: sidecarAppearsAfterStamp()).stamped, 1)
+        let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
+        let payload = Data([0x00, 0x05, 0x16, 0x07])
+        try payload.write(to: sidecar)
+        try setXAttr("com.example.later", payload, at: url)
+        var info = try XCTUnwrap(readAttribute(.finderInfo, at: url))
+        info[9] |= 0x02
+        try setXAttr(StampAttribute.finderInfo.rawValue, info, at: url)
+
+        let report = IconStamper.clear(files: [url], denylist: [])
+        XCTAssertEqual(report.cleared, 1, report.notes.joined())
+        XCTAssertEqual(try Data(contentsOf: sidecar), payload)
+        let otherSize = getxattr(url.path, "com.example.later", nil, 0, 0, 0)
+        XCTAssertEqual(otherSize, payload.count)
+        info[8] &= ~0x04
+        XCTAssertEqual(try readAttribute(.finderInfo, at: url), info)
+    }
+
+    func testClearPreservesChangedResourceFork() throws {
+        let url = try writeRAF(in: try makeTempDir("resource"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+        let later = try XCTUnwrap(readAttribute(.resourceFork, at: url)) + Data([0x01, 0x02, 0x03])
+        try setXAttr(StampAttribute.resourceFork.rawValue, later, at: url)
+
+        let report = IconStamper.clear(files: [url], denylist: [])
+        XCTAssertEqual(report.notOurs, 1)
+        XCTAssertEqual(report.cleared, 0)
+        XCTAssertEqual(try readAttribute(.resourceFork, at: url), later)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+    }
+
+    func testStampPreservesExistingResourceForkWithoutIcon() throws {
+        let url = try writeRAF(in: try makeTempDir("existing-resource"))
+        let payload = Data([0x01, 0x02, 0x03])
+        try setXAttr(StampAttribute.resourceFork.rawValue, payload, at: url)
+
+        let report = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false)
+        XCTAssertEqual(report.skipped, 1)
+        XCTAssertEqual(report.stamped, 0)
+        XCTAssertEqual(try readAttribute(.resourceFork, at: url), payload)
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
+    }
+
+    func testClearSkipsBothLegacyMarkers() throws {
+        let dir = try makeTempDir("legacy")
+        for value in ["icon", "icon+sidecar"] {
+            let url = try writeRAF(in: dir, name: value + ".raf")
+            XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+            try setXAttr(StampAttribute.marker.rawValue, Data(value.utf8), at: url)
+
+            let report = IconStamper.clear(files: [url], denylist: [])
+            XCTAssertEqual(report.notOurs, 1)
+            XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+            XCTAssertEqual(try IconStampPolicy.stampMarker(at: url), .legacy)
+        }
+    }
+
+    func testUnreadableOwnershipStopsClearAndApply() throws {
+        let url = try writeRAF(in: try makeTempDir("unreadable"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+        for unreadable in [StampAttribute.finderInfo, .resourceFork, .marker] {
+            var io = StampIO.live
+            io.readAttribute = { fd, name in
+                if name == unreadable { throw POSIXError(.EACCES) }
+                return try StampIO.live.readAttribute(fd, name)
+            }
+            io.writeAttribute = { _, _, _, _ in XCTFail("Unreadable metadata must prevent writes") }
+            io.removeAttribute = { _, _ in XCTFail("Unreadable metadata must prevent removal") }
+            let failed = IconStamper.clear(files: [url], denylist: [], io: io)
+            XCTAssertEqual(failed.failed, 1)
+            XCTAssertEqual(failed.cleared, 0)
+            try assertCurrentStamp(url)
+        }
+
+        var io = StampIO.live
+        io.readAttribute = { _, _ in throw POSIXError(.EACCES) }
+        let failed = IconStamper.stamp(files: [url], denylist: [], allowSidecars: true, io: io)
+        XCTAssertEqual(failed.failed, 1)
+        XCTAssertEqual(failed.stamped, 0)
+        try assertCurrentStamp(url)
+    }
+
+    func testFailedClearPreservesOwnershipAndCanRetry() throws {
         let url = try writeRAF(in: try makeTempDir("clear-retry"))
         let bytes = try Data(contentsOf: url)
         XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: true).stamped, 1)
-        XCTAssertTrue(IconStampPolicy.setStampMarker(.iconAndSidecar, at: url))
-        let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
-        let sidecarBytes = Data([0x00, 0x05, 0x16, 0x07])
-        try sidecarBytes.write(to: sidecar)
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
         var io = StampIO.live
-        io.removeIcon = { _ in false }
+        io.removeAttribute = { _, _ in throw POSIXError(.EIO) }
 
         let failed = IconStamper.clear(files: [url], denylist: [], io: io)
         XCTAssertEqual(failed.failed, 1)
         XCTAssertEqual(failed.cleared, 0)
         XCTAssertEqual(failed.failedFiles, [url.lastPathComponent])
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .iconAndSidecar)
-        XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        try assertCurrentStamp(url)
         XCTAssertEqual(posixMode(url), 0o444)
 
         let retry = IconStamper.clear(files: [url], denylist: [])
         XCTAssertEqual(retry.failed, 0)
         XCTAssertEqual(retry.cleared, 1)
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: url))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: url))
         XCTAssertEqual(try Data(contentsOf: url), bytes)
         XCTAssertEqual(posixMode(url), 0o444)
+    }
+
+    func testClearReportsMarkerAndModeRestorationFailures() throws {
+        let url = try writeRAF(in: try makeTempDir("clear-incomplete"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        var io = StampIO.live
+        io.removeAttribute = { fd, name in
+            if name == .marker { throw POSIXError(.EIO) }
+            try StampIO.live.removeAttribute(fd, name)
+        }
+        io.changeMode = { fd, mode in
+            if mode == 0o444 { throw POSIXError(.EACCES) }
+            try StampIO.live.changeMode(fd, mode)
+        }
+
+        let report = IconStamper.clear(files: [url], denylist: [], io: io)
+        XCTAssertEqual(report.failed, 1)
+        XCTAssertEqual(report.cleared, 0)
+        XCTAssertTrue(report.notes.joined().contains("restore the original file permissions"))
+        XCTAssertTrue(report.notes.joined().contains(POSIXError(.EIO).localizedDescription))
+        XCTAssertNotNil(try IconStampPolicy.stampMarker(at: url))
     }
 
     func testFailedSidecarRollbackRetainsOwnershipForClear() throws {
         let url = try writeRAF(in: try makeTempDir("rollback-retry"))
         var io = sidecarAppearsAfterStamp()
-        io.removeIcon = { _ in false }
+        io.removeAttribute = { _, _ in throw POSIXError(.EIO) }
 
         let report = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false, io: io)
         XCTAssertEqual(report.failed, 1)
         XCTAssertEqual(report.stamped, 0)
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .iconAndSidecar)
+        XCTAssertTrue(report.notes.joined().contains("Rollback incomplete"))
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        try assertCurrentStamp(url)
         XCTAssertEqual(IconStamper.clear(files: [url], denylist: []).cleared, 1)
     }
 
-    /// Simulates FAT/NFS: the volume has a `._` sidecar exactly when the file
-    /// carries a custom icon, because that is where the icon xattrs went.
+    func testMarkerWriteFailureRollsBackOnlyOurMetadata() throws {
+        let url = try writeRAF(in: try makeTempDir("marker-failure"))
+        var info = Data(count: 32)
+        info[9] = 0x02
+        try setXAttr(StampAttribute.finderInfo.rawValue, info, at: url)
+        var io = StampIO.live
+        io.writeAttribute = { fd, name, data, flags in
+            if name == .marker { throw POSIXError(.EIO) }
+            try StampIO.live.writeAttribute(fd, name, data, flags)
+        }
+
+        let report = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false, io: io)
+        XCTAssertEqual(report.failed, 1)
+        XCTAssertEqual(report.stamped, 0)
+        XCTAssertFalse(report.notes.joined().contains("Rollback incomplete"), report.notes.joined())
+        XCTAssertNil(try readAttribute(.resourceFork, at: url))
+        XCTAssertNil(try readAttribute(.marker, at: url))
+        XCTAssertEqual(try readAttribute(.finderInfo, at: url), info)
+    }
+
+    func testMarkerFailurePreservesAReplacementWrittenDuringApply() throws {
+        let url = try writeRAF(in: try makeTempDir("rollback-replacement"))
+        let replacement = Data([0x01, 0x02, 0x03])
+        var io = StampIO.live
+        io.writeAttribute = { fd, name, data, flags in
+            if name == .marker {
+                try StampIO.live.removeAttribute(fd, .resourceFork)
+                try StampIO.live.writeAttribute(fd, .resourceFork, replacement, XATTR_CREATE)
+                throw POSIXError(.EIO)
+            }
+            try StampIO.live.writeAttribute(fd, name, data, flags)
+        }
+
+        let report = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false, io: io)
+        XCTAssertEqual(report.failed, 1)
+        XCTAssertTrue(report.notes.joined().contains("Rollback incomplete"))
+        XCTAssertEqual(try readAttribute(.resourceFork, at: url), replacement)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+    }
+
     private func sidecarAppearsAfterStamp() -> StampIO {
-        StampIO(sidecarExists: { IconStampPolicy.hasCustomIcon(at: $0) })
+        StampIO(sidecarExists: { try IconStampPolicy.hasCustomIcon(at: $0) })
+    }
+
+    private func readAttribute(_ attribute: StampAttribute, at url: URL) throws -> Data? {
+        try StampFile.withOpen(url) { file in try StampIO.live.readAttribute(file.fd, attribute) }
+    }
+
+    private func assertCurrentStamp(_ url: URL) throws {
+        let fork = try XCTUnwrap(readAttribute(.resourceFork, at: url))
+        XCTAssertEqual(try readAttribute(.marker, at: url), StampMarker.record(for: fork))
     }
 
     func testStampRollsBackAndStopsOnSidecarWhenNotAllowed() throws {
@@ -153,81 +307,102 @@ final class IconStamperTests: XCTestCase {
         XCTAssertEqual(report.failed, 1)
         XCTAssertEqual(report.appleDouble, 1)
         XCTAssertEqual(report.failedFiles, ["DSCF0001.RAF"])
-        XCTAssertTrue(report.notes.first?.contains("sidecar") == true, report.notes.joined())
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: first), "rolled back")
-        XCTAssertNil(IconStampPolicy.stampMarker(at: first))
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: second), "stopped before the second file")
+        XCTAssertTrue(report.notes.joined().contains("._ metadata"))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: first), "rolled back")
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: first))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: second), "stopped before the second file")
     }
 
-    func testStampRecordsSidecarInMarkerWhenAllowed() throws {
-        let url = try writeRAF(in: try makeTempDir("allowed"))
-        let report = IconStamper.stamp(
-            files: [url],
-            denylist: [],
-            allowSidecars: true,
-            io: StampIO(sidecarExists: { _ in true })  // existed before too: not created
-        )
-        XCTAssertEqual(report.stamped, 1)
-        XCTAssertEqual(report.appleDouble, 0)
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .icon)
-
-        let created = try writeRAF(in: try makeTempDir("allowed2"))
-        let report2 = IconStamper.stamp(
-            files: [created],
-            denylist: [],
-            allowSidecars: true,
-            io: sidecarAppearsAfterStamp()
-        )
-        XCTAssertEqual(report2.stamped, 1)
-        XCTAssertEqual(report2.appleDouble, 1)
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: created), .iconAndSidecar)
+    func testProbeAllowsCleanVolumeAndLeavesPhotoAndDirectoryUntouched() throws {
+        let dir = try makeTempDir("probe-ok")
+        let url = try writeRAF(in: dir)
+        try IconStamper.probeVolume(in: dir, on: VolumeMount.inspect(dir), allowSidecars: false)
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: url))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [url.lastPathComponent])
     }
 
-    func testProbeDeniesVolumeThatMakesSidecarsAndRollsBack() throws {
-        let url = try writeRAF(in: try makeTempDir("probe"))
-        guard case .deny(let reason) = try IconStamper.probe(file: url, io: sidecarAppearsAfterStamp()) else {
-            return XCTFail("expected deny")
+    func testProbeDetectsSidecarsEvenWhenOnlyTheMarkerCreatesOne() throws {
+        let dir = try makeTempDir("probe-sidecar")
+        let io = StampIO(sidecarExists: { url in
+            let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
+            if try IconStampPolicy.stampMarker(at: url) != nil {
+                try Data([0x01]).write(to: sidecar)
+            }
+            return try StampIO.live.sidecarExists(url)
+        })
+        let mount = try VolumeMount.inspect(dir)
+        XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: false, io: io)) {
+            XCTAssertTrue($0.localizedDescription.contains("._ metadata"))
         }
-        XCTAssertTrue(reason.contains("._"))
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: url))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true, io: io)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
-    func testProbeAllowsCleanVolumeAndLeavesStampInPlace() throws {
-        let url = try writeRAF(in: try makeTempDir("probe-ok"))
-        XCTAssertEqual(try IconStamper.probe(file: url), .allow)
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .icon)
-        XCTAssertEqual(try IconStamper.probe(file: url), .allow, "already stamped file short-circuits")
-    }
-
-    func testProbeVolumeThrowsDeniedOnSidecarVolume() throws {
-        let dir = try makeTempDir("probe-vol")
-        let files = try (1...3).map { try writeRAF(in: dir, name: "DSCF000\($0).RAF") }
-        XCTAssertThrowsError(try IconStamper.probeVolume(files, io: sidecarAppearsAfterStamp())) { error in
-            guard case IconStampError.denied? = error as? IconStampError else {
-                return XCTFail("expected denied, got \(error)")
+    func testProbeFailsClosedOnEveryInconclusiveMetadataOperation() throws {
+        let dir = try makeTempDir("probe-inconclusive")
+        let mount = try VolumeMount.inspect(dir)
+        for attribute in [StampAttribute.finderInfo, .resourceFork, .marker] {
+            var io = StampIO.live
+            io.writeAttribute = { fd, name, data, flags in
+                if name == attribute { throw POSIXError(.EIO) }
+                try StampIO.live.writeAttribute(fd, name, data, flags)
+            }
+            for consent in [false, true] {
+                XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: consent, io: io))
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
             }
         }
+        var io = StampIO.live
+        io.removeAttribute = { _, _ in throw POSIXError(.EIO) }
+        XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true, io: io))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        io.sidecarExists = { _ in throw POSIXError(.EACCES) }
+        XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true, io: io))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
-    func testProbeVolumeStopsWhenSidecarRollbackFails() throws {
-        let dir = try makeTempDir("probe-rollback-failure")
-        let first = try writeRAF(in: dir, name: "first.RAF")
-        let second = try writeRAF(in: dir, name: "second.RAF")
-        var io = sidecarAppearsAfterStamp()
-        io.removeIcon = { _ in false }
+    func testProbeCannotCreateAFixtureInAnUnwritableFolder() throws {
+        let dir = try makeTempDir("probe-unwritable")
+        let mount = try VolumeMount.inspect(dir)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
 
-        XCTAssertThrowsError(try IconStamper.probeVolume([first, second], io: io)) { error in
-            guard case .denied(let reason)? = error as? IconStampError else {
-                return XCTFail("expected denied, got \(error)")
-            }
-            XCTAssertTrue(reason.contains("Clear can retry"))
+        XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+    }
+
+    func testProbeReportsCleanupFailureAndPreservesUnexpectedFiles() throws {
+        let dir = try makeTempDir("probe-cleanup")
+        let io = StampIO(sidecarExists: { url in
+            try Data([0x01]).write(to: url.deletingLastPathComponent().appendingPathComponent("unexpected"))
+            return false
+        })
+        XCTAssertThrowsError(
+            try IconStamper.probeVolume(in: dir, on: VolumeMount.inspect(dir), allowSidecars: false, io: io)
+        ) {
+            XCTAssertTrue($0.localizedDescription.contains("Could not clean up"), $0.localizedDescription)
         }
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: first))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: first), .iconAndSidecar)
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: second))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: second))
-        XCTAssertEqual(IconStamper.clear(files: [first], denylist: []).cleared, 1)
+        let leftovers = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let fixtureFolder = try XCTUnwrap(leftovers.first)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixtureFolder.path), ["unexpected"])
+    }
+
+    func testProbeCancelsBeforeAndAfterTheTestWrites() throws {
+        let dir = try makeTempDir("probe-cancelled")
+        let mount = try VolumeMount.inspect(dir)
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        for firstCancelledCheck in [1, 2, 4] {
+            count.withLock { $0 = 0 }
+            XCTAssertThrowsError(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true) {
+                count.withLock { value in
+                    value += 1
+                    return value >= firstCancelledCheck
+                }
+            }) { XCTAssertTrue($0 is CancellationError) }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        }
     }
 
     func testRafFilesSkipsSidecarsDenylistAndPackages() throws {
@@ -296,16 +471,16 @@ final class IconStamperTests: XCTestCase {
         let first = IconStamper.stamp(files: [url], denylist: [], allowSidecars: false)
         XCTAssertEqual(first.failed, 0, first.notes.joined(separator: "; "))
         XCTAssertEqual(first.stamped, 1)
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: url), .icon)
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        try assertCurrentStamp(url)
         XCTAssertEqual(try Data(contentsOf: url), before)
         XCTAssertEqual(posixMode(url), 0o444)
 
         let cleared = IconStamper.clear(files: [url], denylist: [])
         XCTAssertEqual(cleared.failed, 0)
         XCTAssertEqual(cleared.cleared, 1)
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: url))
-        XCTAssertNil(IconStampPolicy.stampMarker(at: url))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: url))
         XCTAssertEqual(posixMode(url), 0o444)
         XCTAssertEqual(try Data(contentsOf: url), before)
     }
@@ -354,8 +529,8 @@ final class IconStamperTests: XCTestCase {
         )
         XCTAssertTrue(report.cancelled)
         XCTAssertEqual(report.stamped, 1)
-        XCTAssertTrue(IconStampPolicy.hasCustomIcon(at: urls[0]))
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: urls[1]))
-        XCTAssertFalse(IconStampPolicy.hasCustomIcon(at: urls[2]))
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: urls[0]))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: urls[1]))
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: urls[2]))
     }
 }

@@ -67,7 +67,7 @@ struct ContentView: View {
             Alert(
                 title: Text("Remove applied thumbnails?"),
                 message: Text(
-                    "This removes only thumbnails FujikageQL applied inside \(Self.shortName(folder.displayPath)) and its subfolders."
+                    "FujikageQL removes thumbnails whose saved stamp still matches inside \(Self.shortName(folder.displayPath)) and its subfolders. Older stamps and replacement icons stay."
                 ),
                 primaryButton: .destructive(Text("Remove thumbnails")) {
                     iconStore.clear(folder)

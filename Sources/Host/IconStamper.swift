@@ -4,23 +4,23 @@ import Foundation
 
 enum IconStampError: Error, LocalizedError {
     case setIconFailed(URL)
-    case markerFailed(URL)
     case appleDouble(URL)
     case denied(String)
     case noRAF
+    case incomplete(String, Error)
 
     var errorDescription: String? {
         switch self {
         case .setIconFailed(let url):
             return "Finder refused to set an icon on \(url.lastPathComponent)."
-        case .markerFailed(let url):
-            return "Could not write the FujikageQL stamp marker on \(url.lastPathComponent)."
         case .appleDouble(let url):
-            return "Stamping \(url.lastPathComponent) created a ._\(url.lastPathComponent) sidecar. RAF bytes were not changed."
+            return "Applying a thumbnail created ._ metadata for \(url.lastPathComponent)."
         case .denied(let reason):
             return reason
         case .noRAF:
             return "No .raf files in this folder."
+        case .incomplete(let action, let error):
+            return "\(action) \(error.localizedDescription)"
         }
     }
 }
@@ -78,18 +78,116 @@ struct StampProgress: Equatable, Sendable {
     }
 }
 
-/// File-system probes the stamper needs to observe side effects of
-/// `NSWorkspace.setIcon`. Tests substitute these to simulate a volume that
-/// answers a stamp with a `._` AppleDouble file.
 struct StampIO: Sendable {
-    var sidecarExists: @Sendable (URL) -> Bool
-    var removeIcon: @Sendable (URL) -> Bool = { url in
-        NSWorkspace.shared.setIcon(nil, forFile: url.path, options: [])
+    var sidecarExists: @Sendable (URL) throws -> Bool = { url in
+        let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
+        return try sidecar.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            var info = stat()
+            if lstat(path, &info) == 0 { return true }
+            if errno == ENOENT { return false }
+            throw currentFileError("Checking for ._ metadata")
+        }
     }
 
-    static let live = StampIO(sidecarExists: { url in
-        FileManager.default.fileExists(atPath: IconStampPolicy.appleDoubleSidecar(for: url).path)
-    })
+    var readAttribute: @Sendable (Int32, StampAttribute) throws -> Data? = { fd, name in
+        let size = fgetxattr(fd, name.rawValue, nil, 0, 0, 0)
+        if size == -1 && errno == ENOATTR { return nil }
+        guard size >= 0 else { throw currentFileError("Reading \(name.rawValue)") }
+        guard size <= 16 * 1024 * 1024 else {
+            throw IconStampError.denied("\(name.rawValue) is too large to verify safely.")
+        }
+        var data = Data(count: size)
+        let count = data.withUnsafeMutableBytes {
+            fgetxattr(fd, name.rawValue, $0.baseAddress, size, 0, 0)
+        }
+        guard count >= 0 else { throw currentFileError("Reading \(name.rawValue)") }
+        guard count == size else {
+            throw IconStampError.denied("\(name.rawValue) changed while reading it.")
+        }
+        return data
+    }
+
+    var writeAttribute: @Sendable (Int32, StampAttribute, Data, Int32) throws -> Void = {
+        fd, name, data, options in
+        let result = data.withUnsafeBytes {
+            fsetxattr(fd, name.rawValue, $0.baseAddress, $0.count, 0, options)
+        }
+        guard result == 0 else { throw currentFileError("Writing \(name.rawValue)") }
+    }
+
+    var removeAttribute: @Sendable (Int32, StampAttribute) throws -> Void = { fd, name in
+        guard fremovexattr(fd, name.rawValue, 0) == 0 else {
+            throw currentFileError("Removing \(name.rawValue)")
+        }
+    }
+
+    var changeMode: @Sendable (Int32, mode_t) throws -> Void = { fd, mode in
+        guard fchmod(fd, mode) == 0 else { throw currentFileError("Changing file permissions") }
+    }
+
+    static let live = StampIO()
+}
+
+func currentFileError(_ action: String) -> IconStampError {
+    let code = errno
+    let detail = NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
+    return .denied("\(action) failed. \(detail) (errno \(code)).")
+}
+
+struct StampFile {
+    let fd: Int32
+
+    static func withOpen<T>(_ url: URL, _ body: (StampFile) throws -> T) throws -> T {
+        try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd != -1 else { throw currentFileError("Opening the file") }
+            defer { close(fd) }
+            let file = StampFile(fd: fd)
+            guard try file.info().st_mode & S_IFMT == S_IFREG else {
+                throw IconStampError.denied("The path does not identify a regular file.")
+            }
+            return try body(file)
+        }
+    }
+
+    func info() throws -> stat {
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw currentFileError("Reading file permissions") }
+        return info
+    }
+
+    func requireSameFile(at url: URL) throws {
+        let original = try info()
+        var current = stat()
+        guard lstat(url.path, &current) == 0 else { throw currentFileError("Checking the file’s identity") }
+        guard original.st_dev == current.st_dev, original.st_ino == current.st_ino else {
+            throw IconStampError.denied("The file changed while preparing its thumbnail.")
+        }
+    }
+
+    /// AirDrop can land files as 0444. Change and restore permissions on the
+    /// same descriptor, including when a metadata operation fails.
+    func withOwnerWrite<T>(io: StampIO, _ body: () throws -> T) throws -> T {
+        let mode = try info().st_mode & 0o7777
+        guard mode & S_IWUSR == 0 else { return try body() }
+        try io.changeMode(fd, mode | S_IWUSR)
+        let result = Result { try body() }
+        do {
+            try io.changeMode(fd, mode)
+            guard try info().st_mode & 0o7777 == mode else {
+                throw IconStampError.denied("The file still has different permissions.")
+            }
+        } catch {
+            let restore = IconStampError.incomplete("Could not restore the original file permissions.", error)
+            if case .failure(let failure) = result {
+                throw IconStampError.incomplete(restore.localizedDescription, failure)
+            }
+            throw restore
+        }
+        return try result.get()
+    }
 }
 
 enum IconStamper {
@@ -121,48 +219,51 @@ enum IconStamper {
         return files
     }
 
-    /// Stamps one file to learn whether the volume answers with a `._`
-    /// sidecar. A file that already carries an icon proves nothing about the
-    /// volume, so it is skipped. On a sidecar the stamp is rolled back.
-    static func probe(file url: URL, io: StampIO = .live) throws -> StampDisposition {
-        if io.sidecarExists(url) {
-            return .deny(IconStampError.appleDouble(url).localizedDescription)
-        }
-        if IconStampPolicy.hasCustomIcon(at: url) {
-            return .allow
-        }
-        let created = try applyStamp(to: url, io: io)
-        if created {
-            guard removeStamp(from: url, io: io) else {
-                throw IconStampError.denied(
-                    "Could not remove the icon on \(url.lastPathComponent) after the volume created a ._ sidecar. Clear can retry."
-                )
+    /// Exercises the actual icon and marker operations inside the granted
+    /// directory. No source photo is needed, even on a folder of existing icons.
+    static func probeVolume(
+        in folder: URL,
+        on mount: VolumeMount,
+        allowSidecars: Bool,
+        io: StampIO = .live,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        if isCancelled() { throw CancellationError() }
+        do {
+            let actual = try VolumeMount.inspect(folder)
+            try actual.requireWritable()
+            guard actual == mount else {
+                throw IconStampError.denied("The folder’s volume changed before testing.")
             }
-            try? FileManager.default.removeItem(at: IconStampPolicy.appleDoubleSidecar(for: url))
-            return .deny(IconStampError.appleDouble(url).localizedDescription)
-        }
-        return .allow
-    }
-
-    static func probeVolume(_ files: [URL], io: StampIO = .live) throws {
-        var lastOpenError: Error?
-        for file in files.prefix(8) {
-            do {
-                if case .deny(let reason) = try probe(file: file, io: io) {
-                    throw IconStampError.denied(reason)
+            try withDisposableFile(in: folder) { url in
+                if isCancelled() { throw CancellationError() }
+                let image = NSImage(size: NSSize(width: 128, height: 128), flipped: false) { rect in
+                    NSColor.blue.setFill()
+                    rect.fill()
+                    return true
                 }
-                return
-            } catch let err as IconStampError {
-                if case .denied = err { throw err }
-                lastOpenError = err
-                StampLog.error("probe \(file.lastPathComponent) \(err.stampDetail)")
-            } catch {
-                lastOpenError = error
-                StampLog.error("probe \(file.lastPathComponent) \(error.stampDetail)")
+                let fork = try makeIconFork(image)
+                if isCancelled() { throw CancellationError() }
+                try StampFile.withOpen(url) { file in
+                    try VolumeMount.checkWritable(file, expected: mount)
+                    let hadSidecar = try io.sidecarExists(url)
+                    guard let createdSidecar = try applyStamp(fork, to: file, url: url, io: io) else {
+                        throw IconStampError.denied("The test file already has Finder metadata.")
+                    }
+                    guard case .cleared = try clearStamp(from: file, io: io) else {
+                        throw IconStampError.denied("The test thumbnail could not be verified and cleared.")
+                    }
+                    let hasSidecar = try io.sidecarExists(url)
+                    if (hadSidecar || createdSidecar || hasSidecar) && !allowSidecars {
+                        throw IconStampError.denied("The folder stores Finder metadata in ._ files. Enable ._ metadata files for this folder to apply thumbnails.")
+                    }
+                }
+                if isCancelled() { throw CancellationError() }
             }
-        }
-        if let lastOpenError {
-            StampLog.error("probe skipped, continuing \(lastOpenError.stampDetail)")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw IconStampError.incomplete("Could not verify thumbnail metadata in \(folder.lastPathComponent).", error)
         }
     }
 
@@ -170,48 +271,81 @@ enum IconStamper {
         files: [URL],
         denylist: [String],
         allowSidecars: Bool,
+        mount: VolumeMount? = nil,
+        verifyScope: () throws -> Void = {},
         io: StampIO = .live,
         progress: (@Sendable (Int, Int, String) -> Void)? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> StampReport {
         var report = StampReport()
-        let total = files.count
         for (index, url) in files.enumerated() {
             if isCancelled?() == true {
                 report.cancelled = true
                 break
             }
-            progress?(index + 1, total, url.lastPathComponent)
+            progress?(index + 1, files.count, url.lastPathComponent)
             if IconStampPolicy.isDenied(url, prefixes: denylist) {
                 report.skipped += 1
                 continue
             }
-            if IconStampPolicy.hasCustomIcon(at: url) {
-                report.alreadyStamped += 1
-                continue
+            do {
+                try verifyScope()
+            } catch {
+                recordFailure(error, for: url, in: &report)
+                break
             }
             do {
-                let created = try applyStamp(to: url, io: io)
-                if created {
-                    report.appleDouble += 1
-                    if !allowSidecars {
-                        if removeStamp(from: url, io: io) {
-                            try? FileManager.default.removeItem(at: IconStampPolicy.appleDoubleSidecar(for: url))
-                        } else {
-                            report.notes.append("Could not remove the icon on \(url.lastPathComponent). Clear can retry.")
-                        }
-                        report.failed += 1
-                        report.failedFiles.append(url.lastPathComponent)
-                        report.notes.append("Stopped at \(url.lastPathComponent): ._ sidecar. Enable sidecars for this folder to keep going.")
-                        break
+                let stop = try StampFile.withOpen(url) { file in
+                    try VolumeMount.checkWritable(file, expected: mount)
+                    let info = try IconStampPolicy.finderInfo(at: file, io: io)
+                    if info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) == true {
+                        report.alreadyStamped += 1
+                        return false
                     }
+                    let handle = FileHandle(fileDescriptor: file.fd, closeOnDealloc: false)
+                    let jpeg = try RAFEmbeddedJPEG.jpegData(from: handle)
+                    guard let cg = RAFEmbeddedJPEG.thumbnailImage(fromJPEG: jpeg, maxPixelSize: 1024) else {
+                        throw RAFEmbeddedJPEGError.notJPEG
+                    }
+                    let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    let fork = try makeIconFork(image)
+                    do {
+                        try verifyScope()
+                    } catch {
+                        recordFailure(error, for: url, in: &report)
+                        return true
+                    }
+                    try file.requireSameFile(at: url)
+                    guard let created = try applyStamp(fork, to: file, url: url, io: io) else {
+                        report.skipped += 1
+                        report.notes.append("\(url.lastPathComponent): Existing Finder metadata was preserved.")
+                        return false
+                    }
+                    if created {
+                        report.appleDouble += 1
+                        if !allowSidecars {
+                            let problem = IconStampError.appleDouble(url)
+                            do {
+                                guard case .cleared = try clearStamp(from: file, io: io) else {
+                                    throw IconStampError.denied("Could not verify the icon for rollback.")
+                                }
+                                if try io.sidecarExists(url) {
+                                    report.notes.append("\(url.lastPathComponent): A ._ file remains after clearing the icon.")
+                                }
+                            } catch {
+                                report.notes.append("\(url.lastPathComponent): Rollback incomplete. \(error.localizedDescription)")
+                            }
+                            recordFailure(problem, for: url, in: &report)
+                            return true
+                        }
+                    }
+                    report.stamped += 1
+                    return false
                 }
-                report.stamped += 1
+                if stop { break }
             } catch {
-                report.failed += 1
-                report.failedFiles.append(url.lastPathComponent)
-                report.notes.append("\(url.lastPathComponent): \(error.localizedDescription)")
-                StampLog.error("stamp \(url.lastPathComponent) \(error.stampDetail)")
+                recordFailure(error, for: url, in: &report)
+                if case .incomplete? = error as? IconStampError { break }
             }
         }
         return report
@@ -220,93 +354,251 @@ enum IconStamper {
     static func clear(
         files: [URL],
         denylist: [String],
+        mount: VolumeMount? = nil,
         io: StampIO = .live,
         progress: (@Sendable (Int, Int, String) -> Void)? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> StampReport {
         var report = StampReport()
-        let total = files.count
         for (index, url) in files.enumerated() {
             if isCancelled?() == true {
                 report.cancelled = true
                 break
             }
-            progress?(index + 1, total, url.lastPathComponent)
+            progress?(index + 1, files.count, url.lastPathComponent)
             if IconStampPolicy.isDenied(url, prefixes: denylist) {
                 report.skipped += 1
                 continue
             }
-            // Only undo what we did. A custom icon without our marker came
-            // from somewhere else (Finder, another tool) and stays.
-            guard let marker = IconStampPolicy.stampMarker(at: url) else {
-                if IconStampPolicy.hasCustomIcon(at: url) { report.notOurs += 1 }
-                continue
-            }
-            if removeStamp(from: url, io: io) {
-                report.cleared += 1
-                if marker == .iconAndSidecar {
-                    let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
-                    if FileManager.default.fileExists(atPath: sidecar.path) {
-                        try? FileManager.default.removeItem(at: sidecar)
+            do {
+                try StampFile.withOpen(url) { file in
+                    try VolumeMount.checkWritable(file, expected: mount)
+                    try file.requireSameFile(at: url)
+                    switch try clearStamp(from: file, io: io) {
+                    case .cleared:
+                        if try io.sidecarExists(url) {
+                            report.notes.append("\(url.lastPathComponent): The ._ file remains with any other metadata.")
+                        }
+                        report.cleared += 1
+                    case .nothingToClear:
+                        break
+                    case .unowned(let reason):
+                        report.notOurs += 1
+                        if let reason { report.notes.append("\(url.lastPathComponent): \(reason)") }
                     }
                 }
-            } else {
-                report.failed += 1
-                report.failedFiles.append(url.lastPathComponent)
+            } catch {
+                recordFailure(error, for: url, in: &report)
             }
         }
         return report
     }
 
-    /// Sets the icon and the provenance marker. Returns whether the volume
-    /// answered by creating a `._` sidecar; the marker records that so Clear
-    /// knows the sidecar is ours to delete.
-    private static func applyStamp(to url: URL, io: StampIO) throws -> Bool {
-        let jpeg = try RAFEmbeddedJPEG.jpegData(from: url)
-        guard let cg = RAFEmbeddedJPEG.thumbnailImage(fromJPEG: jpeg, maxPixelSize: 1024) else {
-            throw RAFEmbeddedJPEGError.notJPEG
+    private static func recordFailure(_ error: Error, for url: URL, in report: inout StampReport) {
+        report.failed += 1
+        report.failedFiles.append(url.lastPathComponent)
+        let note = "\(url.lastPathComponent): \(error.localizedDescription)"
+        if case .incomplete? = error as? IconStampError {
+            report.notes.insert(note, at: 0)
+        } else {
+            report.notes.append(note)
         }
-        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        let existed = io.sidecarExists(url)
-        return try withOwnerWrite(url) {
+        StampLog.error("\(url.lastPathComponent) \(error.stampDetail)")
+    }
+
+    // Ask AppKit to encode the icon on a disposable file. With known resource
+    // bytes we can use descriptor-based and create-only writes on the RAF.
+    private static func makeIconFork(_ image: NSImage) throws -> Data {
+        try withDisposableFile(in: FileManager.default.temporaryDirectory) { url in
             guard NSWorkspace.shared.setIcon(image, forFile: url.path, options: []) else {
                 throw IconStampError.setIconFailed(url)
             }
-            let created = io.sidecarExists(url) && !existed
-            guard IconStampPolicy.setStampMarker(created ? .iconAndSidecar : .icon, at: url) else {
-                _ = NSWorkspace.shared.setIcon(nil, forFile: url.path, options: [])
-                throw IconStampError.markerFailed(url)
+            return try StampFile.withOpen(url) { file in
+                guard let info = try IconStampPolicy.finderInfo(at: file, io: .live),
+                      IconStampPolicy.hasCustomIcon(finderInfo: info),
+                      let fork = try StampIO.live.readAttribute(file.fd, .resourceFork), !fork.isEmpty else {
+                    throw IconStampError.denied("AppKit did not create readable icon metadata.")
+                }
+                return fork
             }
-            return created
         }
     }
 
-    /// Removes the icon and the marker. Does not touch sidecars.
+    /// A nil result means the file already had metadata that could be ours or
+    /// belong to another tool. Leave it alone in either case.
+    private static func applyStamp(_ fork: Data, to file: StampFile, url: URL, io: StampIO) throws -> Bool? {
+        let before = try IconStampPolicy.finderInfo(at: file, io: io)
+        guard before.map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true,
+              try io.readAttribute(file.fd, .marker) == nil,
+              try io.readAttribute(file.fd, .resourceFork) == nil else {
+            return nil
+        }
+        let after = try IconStampPolicy.finderInfo(before, customIcon: true)
+        let marker = StampMarker.record(for: fork)
+        let sidecarExisted = try io.sidecarExists(url)
+        return try file.withOwnerWrite(io: io) {
+            var forkWritten = false
+            var infoWritten = false
+            var markerWritten = false
+            do {
+                try io.writeAttribute(file.fd, .resourceFork, fork, XATTR_CREATE)
+                forkWritten = true
+                guard try IconStampPolicy.finderInfo(at: file, io: io) == before else {
+                    throw IconStampError.denied("Finder metadata changed while applying the thumbnail.")
+                }
+                try io.writeAttribute(file.fd, .finderInfo, after, before == nil ? XATTR_CREATE : XATTR_REPLACE)
+                infoWritten = true
+                try io.writeAttribute(file.fd, .marker, marker, XATTR_CREATE)
+                markerWritten = true
+                guard try IconStampPolicy.finderInfo(at: file, io: io) == after,
+                      try io.readAttribute(file.fd, .resourceFork) == fork,
+                      try io.readAttribute(file.fd, .marker) == marker else {
+                    throw IconStampError.denied("The written icon and stamp marker could not be verified.")
+                }
+                return try io.sidecarExists(url) && !sidecarExisted
+            } catch {
+                let failure = error
+                do {
+                    // The marker, when written, lets the shared Clear path
+                    // verify the complete icon again. Earlier failures may
+                    // leave only a partial stamp.
+                    if markerWritten {
+                        guard case .cleared = try clearStamp(from: file, io: io) else {
+                            throw IconStampError.denied("The icon changed during rollback.")
+                        }
+                    } else if forkWritten {
+                        guard try io.readAttribute(file.fd, .marker) == nil,
+                              try io.readAttribute(file.fd, .resourceFork) == fork else {
+                            throw IconStampError.denied("The stamp or resource metadata changed during rollback.")
+                        }
+                        if infoWritten {
+                            try removeCustomFlag(from: file, expecting: after, io: io)
+                        } else if try IconStampPolicy.finderInfo(at: file, io: io).map(IconStampPolicy.hasCustomIcon(finderInfo:)) == true {
+                            throw IconStampError.denied("An icon appeared during rollback. Its metadata was preserved.")
+                        }
+                        try removeOwnedFork(fork, from: file, io: io)
+                    } else if try io.readAttribute(file.fd, .resourceFork) != nil {
+                        throw IconStampError.denied("Could not identify the resource metadata after the failed write.")
+                    }
+                    if !sidecarExisted, try io.sidecarExists(url) {
+                        throw IconStampError.denied("A ._ metadata file remains.")
+                    }
+                } catch {
+                    throw IconStampError.incomplete(
+                        "Applying the thumbnail failed. \(failure.localizedDescription) Rollback incomplete.", error
+                    )
+                }
+                throw failure
+            }
+        }
+    }
+
+    private enum ClearOutcome {
+        case nothingToClear
+        case unowned(String?)
+        case cleared
+    }
+
+    private static func clearStamp(from file: StampFile, io: StampIO) throws -> ClearOutcome {
+        let info = try IconStampPolicy.finderInfo(at: file, io: io)
+        guard let marker = try io.readAttribute(file.fd, .marker) else {
+            return info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) == true ? .unowned(nil) : .nothingToClear
+        }
+        guard case .icon = StampMarker(marker) else {
+            return .unowned("The saved stamp cannot identify the current thumbnail. Metadata was preserved.")
+        }
+        guard let info, IconStampPolicy.hasCustomIcon(finderInfo: info),
+              let fork = try io.readAttribute(file.fd, .resourceFork),
+              StampMarker.record(for: fork) == marker else {
+            return .unowned("The icon or resource metadata has changed. Metadata was preserved.")
+        }
+        return try file.withOwnerWrite(io: io) {
+            guard try io.readAttribute(file.fd, .marker) == marker,
+                  try io.readAttribute(file.fd, .resourceFork) == fork else {
+                return .unowned("The icon or resource metadata changed during removal. Metadata was preserved.")
+            }
+            let clearedInfo = try removeCustomFlag(from: file, expecting: info, io: io)
+            do {
+                try removeOwnedFork(fork, from: file, io: io)
+            } catch {
+                let failure = error
+                do {
+                    // If nothing replaced our resource fork, restore the
+                    // flag so the next Clear can retry the verified icon.
+                    let current = try IconStampPolicy.finderInfo(at: file, io: io)
+                    if try io.readAttribute(file.fd, .resourceFork) == fork,
+                       current == clearedInfo || (current == nil && clearedInfo.allSatisfy({ $0 == 0 })) {
+                        try io.writeAttribute(file.fd, .finderInfo, info, current == nil ? XATTR_CREATE : XATTR_REPLACE)
+                    }
+                } catch {
+                    throw IconStampError.incomplete(
+                        "Could not clear the resource metadata. \(failure.localizedDescription) Restoring the Finder flag failed.", error
+                    )
+                }
+                throw IconStampError.incomplete("Icon removal incomplete.", failure)
+            }
+            guard try io.readAttribute(file.fd, .resourceFork) == nil,
+                  try io.readAttribute(file.fd, .marker) == marker else {
+                throw IconStampError.denied("Icon removal incomplete. The resource or stamp metadata changed.")
+            }
+            do {
+                try io.removeAttribute(file.fd, .marker)
+            } catch {
+                throw IconStampError.incomplete("The thumbnail was cleared, but its stamp marker could not be removed.", error)
+            }
+            guard try io.readAttribute(file.fd, .marker) == nil,
+                  try IconStampPolicy.finderInfo(at: file, io: io).map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true else {
+                throw IconStampError.denied("Could not verify complete removal of the thumbnail.")
+            }
+            return .cleared
+        }
+    }
+
+    private static func removeOwnedFork(_ fork: Data, from file: StampFile, io: StampIO) throws {
+        guard try io.readAttribute(file.fd, .resourceFork) == fork else {
+            throw IconStampError.denied("The resource metadata changed during removal.")
+        }
+        try io.removeAttribute(file.fd, .resourceFork)
+        guard try io.readAttribute(file.fd, .resourceFork) == nil else {
+            throw IconStampError.denied("The resource metadata remains after removal.")
+        }
+    }
+
     @discardableResult
-    private static func removeStamp(from url: URL, io: StampIO) -> Bool {
-        withOwnerWrite(url) {
-            guard io.removeIcon(url) else { return false }
-            IconStampPolicy.removeStampMarker(at: url)
-            return true
+    private static func removeCustomFlag(from file: StampFile, expecting info: Data, io: StampIO) throws -> Data {
+        guard try IconStampPolicy.finderInfo(at: file, io: io) == info else {
+            throw IconStampError.denied("Finder metadata changed during removal.")
         }
+        let cleared = try IconStampPolicy.finderInfo(info, customIcon: false)
+        try io.writeAttribute(file.fd, .finderInfo, cleared, XATTR_REPLACE)
+        return cleared
     }
 
-    /// AirDrop (sharingd) lands files as 0444. setIcon writes FinderInfo +
-    /// ResourceFork xattrs, which need owner-write. Restore the original mode
-    /// so the data-fork policy stays untouched.
-    static func withOwnerWrite<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
-        try url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return try body() }
-            var st = stat()
-            guard stat(path, &st) == 0 else { return try body() }
-            let original = st.st_mode
-            guard original & mode_t(S_IWUSR) == 0 else { return try body() }
-            if chmod(path, original | mode_t(S_IWUSR)) != 0 {
-                let err = errno
-                StampLog.error("chmod +w \(url.lastPathComponent) errno=\(err)")
-            }
-            defer { _ = chmod(path, original) }
-            return try body()
+    /// Remove only the disposable fixture and its own ._ file. An unexpected
+    /// entry prevents rmdir and makes the result inconclusive.
+    private static func withDisposableFile<T>(in parent: URL, _ body: (URL) throws -> T) throws -> T {
+        let dir = parent.appendingPathComponent(".fujikageql-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        let file = dir.appendingPathComponent("thumbnail-test.raf")
+        let result = Result {
+            try Data().write(to: file, options: .withoutOverwriting)
+            return try body(file)
         }
+        var failures: [String] = []
+        for url in [file, IconStampPolicy.appleDoubleSidecar(for: file)] {
+            if unlink(url.path) != 0, errno != ENOENT {
+                failures.append(currentFileError("Removing \(url.lastPathComponent)").localizedDescription)
+            }
+        }
+        if rmdir(dir.path) != 0 {
+            failures.append(currentFileError("Removing \(dir.lastPathComponent)").localizedDescription)
+        }
+        if !failures.isEmpty {
+            if case .failure(let error) = result { failures.append(error.localizedDescription) }
+            throw IconStampError.denied("Could not clean up the temporary thumbnail test at \(dir.path). \(failures.joined(separator: " "))")
+        }
+        return try result.get()
     }
 }

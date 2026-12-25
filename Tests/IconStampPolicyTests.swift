@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import FujikageQL
 
@@ -83,13 +84,27 @@ final class IconStampPolicyTests: XCTestCase {
     func testStampMarkerRoundTrip() throws {
         let file = try makeTempDir("marker").appendingPathComponent("a.RAF")
         try Data().write(to: file)
-        XCTAssertNil(IconStampPolicy.stampMarker(at: file))
-        XCTAssertTrue(IconStampPolicy.setStampMarker(.iconAndSidecar, at: file))
-        XCTAssertEqual(IconStampPolicy.stampMarker(at: file), .iconAndSidecar)
-        try setXAttr("com.epsalmond.fujikage.stamp", Data("garbage".utf8), at: file)
-        XCTAssertNil(IconStampPolicy.stampMarker(at: file), "unknown value reads as no marker")
-        IconStampPolicy.removeStampMarker(at: file)
-        XCTAssertNil(IconStampPolicy.stampMarker(at: file))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: file))
+        let bytes = StampMarker.record(for: Data("icon bytes".utf8))
+        try setXAttr(StampAttribute.marker.rawValue, bytes, at: file)
+        let marker = try XCTUnwrap(IconStampPolicy.stampMarker(at: file))
+        guard case .icon = marker else { return XCTFail("Expected versioned ownership") }
+        XCTAssertEqual(marker, StampMarker(bytes))
+        try setXAttr(StampAttribute.marker.rawValue, Data("garbage".utf8), at: file)
+        XCTAssertEqual(try IconStampPolicy.stampMarker(at: file), .unknown)
+    }
+
+    func testReadOnlyCannotBeOverriddenBySidecarConsent() {
+        var info = statfs()
+        info.f_flags = UInt32(MNT_RDONLY)
+        let mount = VolumeMount(info)
+        let facts = VolumeFacts(mount: mount, isFileProvider: false, kind: .fat, disposition: .deny("Sidecars"))
+        for allow in [false, true] {
+            XCTAssertThrowsError(try facts.stampMount(allowSidecars: allow)) {
+                XCTAssertEqual($0.localizedDescription, "Volume is read-only.")
+            }
+        }
+        XCTAssertThrowsError(try facts.writableMount())
     }
 
     func testStampableFolderRejectsFilesAndPackages() throws {

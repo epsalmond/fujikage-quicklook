@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import FujikageQL
 
@@ -24,10 +25,49 @@ final class IconFolderStoreTests: XCTestCase {
 
     func testRoundTripsThroughDefaults() throws {
         let defaults = makeDefaults()
-        let folder = IconFolder(bookmark: Data([1, 2]), displayPath: "/a/b", fstype: "apfs", kind: .ignore, allowSidecars: true, lastNote: "n")
+        let folder = IconFolder(bookmark: Data([1, 2]), displayPath: "/a/b", fstype: "apfs", kind: .ignore, lastNote: "n")
         defaults.set(try JSONEncoder().encode([folder]), forKey: "iconFolders")
         let store = IconFolderStore(defaults: defaults)
         XCTAssertEqual(store.folders, [folder])
+    }
+
+    func testLegacyPathOnlyConsentRequiresANewOptIn() throws {
+        let defaults = makeDefaults()
+        let json = """
+        [{"id":"7B0B1E2A-3A4B-4C5D-8E6F-000000000001","bookmark":"","displayPath":"/Volumes/share/raw","fstype":"smbfs","allowSidecars":true}]
+        """
+        defaults.set(Data(json.utf8), forKey: "iconFolders")
+        XCTAssertFalse(IconFolderStore(defaults: defaults).folders[0].allowSidecars)
+    }
+
+    func testReaddingTheDisplayPathDoesNotTransferConsentToAReplacementFolder() throws {
+        let parent = try makeTempDir("replacement-folder")
+        let photos = parent.appendingPathComponent("photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        let defaults = makeDefaults()
+        let store = IconFolderStore(defaults: defaults)
+        let added = try store.add(url: photos)
+        let identity = try FolderStorageIdentity.inspect(photos)
+        store.setAllowSidecars(added, true)
+        XCTAssertTrue(store.folders[0].allowSidecars, store.status)
+        XCTAssertFalse(IconFolderStore(defaults: defaults).folders[0].allowSidecars)
+
+        let renamed = parent.appendingPathComponent("renamed", isDirectory: true)
+        try FileManager.default.moveItem(at: photos, to: renamed)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        XCTAssertTrue(identity.matches(renamed))
+        XCTAssertFalse(identity.matches(photos))
+        XCTAssertFalse(try store.add(url: photos).allowSidecars)
+    }
+
+    func testUnmountInvalidatesConsentEvenWhenTheScopeIdentityIsReused() throws {
+        let root = try makeTempDir("remount")
+        let identity = try FolderStorageIdentity.inspect(root)
+        XCTAssertTrue(identity.matches(root))
+
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didUnmountNotification, object: nil)
+
+        XCTAssertFalse(identity.matches(root))
     }
 
     func testMigratesLegacyDenylistIntoIgnoreFolders() {

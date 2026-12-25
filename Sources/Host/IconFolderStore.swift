@@ -12,7 +12,7 @@ struct IconFolder: Identifiable, Codable, Equatable, Sendable {
     var displayPath: String
     var fstype: String
     var kind: FolderKind
-    var allowSidecars: Bool
+    var allowSidecars = false
     var lastNote: String
 
     init(
@@ -21,7 +21,6 @@ struct IconFolder: Identifiable, Codable, Equatable, Sendable {
         displayPath: String,
         fstype: String,
         kind: FolderKind = .stamp,
-        allowSidecars: Bool = false,
         lastNote: String = ""
     ) {
         self.id = id
@@ -29,12 +28,15 @@ struct IconFolder: Identifiable, Codable, Equatable, Sendable {
         self.displayPath = displayPath
         self.fstype = fstype
         self.kind = kind
-        self.allowSidecars = allowSidecars
         self.lastNote = lastNote
     }
 
-    /// `kind`, `allowSidecars`, `lastNote` were added after the first release;
-    /// older saved folders lack them.
+    // Any legacy allowSidecars key was a path-only opt-in. Current opt-in
+    // belongs to the current process and mount, so it is never encoded.
+    private enum CodingKeys: String, CodingKey {
+        case id, bookmark, displayPath, fstype, kind, lastNote
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -42,7 +44,6 @@ struct IconFolder: Identifiable, Codable, Equatable, Sendable {
         displayPath = try c.decode(String.self, forKey: .displayPath)
         fstype = try c.decode(String.self, forKey: .fstype)
         kind = try c.decodeIfPresent(FolderKind.self, forKey: .kind) ?? .stamp
-        allowSidecars = try c.decodeIfPresent(Bool.self, forKey: .allowSidecars) ?? false
         lastNote = try c.decodeIfPresent(String.self, forKey: .lastNote) ?? ""
     }
 }
@@ -89,6 +90,7 @@ final class IconFolderStore: ObservableObject {
     private let denylistKey = "iconDenylist"
     private let defaults: UserDefaults
     private let bookmarkAccess: FolderBookmarkAccess
+    private var sidecarConsent: [UUID: FolderStorageIdentity] = [:]
     private var job: JobHandle?
     private var runLoop: Task<Void, Never>?
 
@@ -180,13 +182,13 @@ final class IconFolderStore: ObservableObject {
                 note = facts.summary
             }
         }
+        if let existing { sidecarConsent.removeValue(forKey: existing.id) }
         folders.removeAll { $0.displayPath == path }
         let folder = IconFolder(
             bookmark: bookmark,
             displayPath: path,
             fstype: facts.fstype,
             kind: kind,
-            allowSidecars: existing?.allowSidecars ?? false,
             lastNote: note
         )
         folders.append(folder)
@@ -223,20 +225,37 @@ final class IconFolderStore: ObservableObject {
     }
 
     func remove(_ folder: IconFolder) {
+        sidecarConsent.removeValue(forKey: folder.id)
         folders.removeAll { $0.id == folder.id }
         save()
     }
 
     func setAllowSidecars(_ folder: IconFolder, _ allow: Bool) {
         guard let i = folders.firstIndex(where: { $0.id == folder.id }) else { return }
-        folders[i].allowSidecars = allow
-        save()
+        sidecarConsent.removeValue(forKey: folder.id)
+        folders[i].allowSidecars = false
+        guard allow, folders[i].kind == .stamp else { return }
+        do {
+            let resolved = try resolveAndAccess(folders[i])
+            defer { bookmarkAccess.stop(resolved) }
+            let identity = try FolderStorageIdentity.inspect(resolved)
+            try identity.mount.requireWritable()
+            sidecarConsent[folder.id] = identity
+            folders[i].allowSidecars = true
+            status = "Allowed ._ metadata files for the current mount of \(resolved.lastPathComponent)."
+        } catch {
+            status = error.localizedDescription
+        }
     }
 
     func setKind(_ folder: IconFolder, _ kind: FolderKind) {
         guard let i = folders.firstIndex(where: { $0.id == folder.id }) else { return }
         folders[i].kind = kind
-        if kind == .ignore { folders[i].lastNote = "" }
+        if kind == .ignore {
+            folders[i].lastNote = ""
+            folders[i].allowSidecars = false
+            sidecarConsent.removeValue(forKey: folder.id)
+        }
         save()
     }
 
@@ -263,12 +282,17 @@ final class IconFolderStore: ObservableObject {
     }
 
     private func performStamp(_ folder: IconFolder) async {
-        await run(folder) { resolved, allow, denylist, handle in
+        await run(folder, usesSidecarConsent: true) { resolved, consent, denylist, handle in
             handle.report(.listing)
             let facts = VolumeFacts.inspect(resolved)
-            if case .deny(let reason) = facts.disposition, !allow {
-                throw IconStampError.denied(reason)
+            let allow = consent != nil
+            let mount = try facts.stampMount(allowSidecars: allow)
+            let verifyScope = {
+                if let consent, !consent.matches(resolved) {
+                    throw IconStampError.denied("The folder or volume changed. Enable ._ metadata files again if needed.")
+                }
             }
+            try verifyScope()
             let files = IconStamper.rafFiles(
                 in: resolved,
                 denylist: denylist,
@@ -279,13 +303,21 @@ final class IconFolderStore: ObservableObject {
             StampLog.notice(
                 "stamp \(resolved.path) fstype=\(facts.fstype) local=\(facts.isLocal) files=\(files.count) sidecars=\(allow)"
             )
-            if !allow, case .probeRequired = facts.disposition {
-                try IconStamper.probeVolume(files)
+            do {
+                try verifyScope()
+                try IconStamper.probeVolume(
+                    in: resolved, on: mount, allowSidecars: allow, isCancelled: { handle.isCancelled }
+                )
+            } catch is CancellationError {
+                return StampReport(cancelled: true)
             }
+            try verifyScope()
             return IconStamper.stamp(
                 files: files,
                 denylist: denylist,
                 allowSidecars: allow,
+                mount: mount,
+                verifyScope: verifyScope,
                 progress: { current, total, name in
                     handle.report(StampProgress(
                         listing: false,
@@ -302,6 +334,7 @@ final class IconFolderStore: ObservableObject {
     private func performClear(_ folder: IconFolder) async {
         await run(folder) { resolved, _, denylist, handle in
             handle.report(.listing)
+            let mount = try VolumeFacts.inspect(resolved).writableMount()
             let files = IconStamper.rafFiles(
                 in: resolved,
                 denylist: denylist,
@@ -311,6 +344,7 @@ final class IconFolderStore: ObservableObject {
             return IconStamper.clear(
                 files: files,
                 denylist: denylist,
+                mount: mount,
                 progress: { current, total, name in
                     handle.report(StampProgress(
                         listing: false,
@@ -326,7 +360,8 @@ final class IconFolderStore: ObservableObject {
 
     private func run(
         _ folder: IconFolder,
-        work: @escaping @Sendable (URL, Bool, [String], JobHandle) throws -> StampReport
+        usesSidecarConsent: Bool = false,
+        work: @escaping @Sendable (URL, FolderStorageIdentity?, [String], JobHandle) throws -> StampReport
     ) async {
         let handle = JobHandle()
         let jobID = handle.id
@@ -340,17 +375,24 @@ final class IconFolderStore: ObservableObject {
         busy = true
         progress = .listing
 
-        let allow = folder.allowSidecars
+        let consent = usesSidecarConsent ? sidecarConsent[folder.id] : nil
         var note = folder.lastNote
         do {
             let resolved = try resolveAndAccess(folder)
             defer { bookmarkAccess.stop(resolved) }
+            if let consent, !consent.matches(resolved) {
+                sidecarConsent.removeValue(forKey: folder.id)
+                if let i = folders.firstIndex(where: { $0.id == folder.id }) {
+                    folders[i].allowSidecars = false
+                }
+                throw IconStampError.denied("The folder or volume changed. Enable ._ metadata files again if needed.")
+            }
             StampLog.notice("access \(resolved.path)")
             let report = try await withResolvedDenylist { denylist in
                 try await withCheckedThrowingContinuation { continuation in
                     IconStamper.queue.async {
                         do {
-                            continuation.resume(returning: try work(resolved, allow, denylist, handle))
+                            continuation.resume(returning: try work(resolved, consent, denylist, handle))
                         } catch {
                             continuation.resume(throwing: error)
                         }
