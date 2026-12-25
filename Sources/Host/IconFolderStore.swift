@@ -303,13 +303,15 @@ final class IconFolderStore: ObservableObject {
             StampLog.notice(
                 "stamp \(resolved.path) fstype=\(facts.fstype) local=\(facts.isLocal) files=\(files.count) sidecars=\(allow)"
             )
-            do {
-                try verifyScope()
-                try IconStamper.probeVolume(
-                    in: resolved, on: mount, allowSidecars: allow, isCancelled: { handle.isCancelled }
-                )
-            } catch is CancellationError {
-                return StampReport(cancelled: true)
+            if facts.disposition != .allow {
+                do {
+                    try verifyScope()
+                    try IconStamper.probeVolume(
+                        in: resolved, on: mount, allowSidecars: allow, isCancelled: { handle.isCancelled }
+                    )
+                } catch is CancellationError {
+                    return StampReport(cancelled: true)
+                }
             }
             try verifyScope()
             return IconStamper.stamp(
@@ -399,10 +401,7 @@ final class IconFolderStore: ObservableObject {
                     }
                 }
             }
-            note = report.summary
-            if !report.notes.isEmpty {
-                note += " " + report.notes.prefix(3).joined(separator: " ")
-            }
+            note = report.message
             status = note
             StampLog.notice("done \(folder.displayPath) \(note)")
         } catch {

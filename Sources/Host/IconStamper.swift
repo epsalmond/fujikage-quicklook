@@ -36,6 +36,23 @@ struct StampReport: Sendable {
     var cancelled = false
     var failedFiles: [String] = []
     var notes: [String] = []
+    private var priorityNoteCount = 0
+
+    init(cancelled: Bool = false) {
+        self.cancelled = cancelled
+    }
+
+    mutating func addPriorityNote(_ note: String) {
+        notes.insert(note, at: 0)
+        priorityNoteCount += 1
+    }
+
+    var message: String {
+        let visible = notes.prefix(3)
+        let priorities = visible.prefix(priorityNoteCount)
+        let details = visible.dropFirst(priorityNoteCount)
+        return (Array(priorities) + [summary] + Array(details)).joined(separator: " ")
+    }
 
     var summary: String {
         var parts: [String] = []
@@ -324,18 +341,8 @@ enum IconStamper {
                     if created {
                         report.appleDouble += 1
                         if !allowSidecars {
-                            let problem = IconStampError.appleDouble(url)
-                            do {
-                                guard case .cleared = try clearStamp(from: file, io: io) else {
-                                    throw IconStampError.denied("Could not verify the icon for rollback.")
-                                }
-                                if try io.sidecarExists(url) {
-                                    report.notes.append("\(url.lastPathComponent): A ._ file remains after clearing the icon.")
-                                }
-                            } catch {
-                                report.notes.append("\(url.lastPathComponent): Rollback incomplete. \(error.localizedDescription)")
-                            }
-                            recordFailure(problem, for: url, in: &report)
+                            try rollBackUnexpectedSidecar(for: url, file: file, io: io)
+                            recordFailure(IconStampError.appleDouble(url), for: url, in: &report)
                             return true
                         }
                     }
@@ -349,6 +356,20 @@ enum IconStamper {
             }
         }
         return report
+    }
+
+    private static func rollBackUnexpectedSidecar(for url: URL, file: StampFile, io: StampIO) throws {
+        do {
+            guard case .cleared = try clearStamp(from: file, io: io) else {
+                throw IconStampError.denied("Could not verify the icon for rollback.")
+            }
+            if try io.sidecarExists(url) {
+                let sidecar = IconStampPolicy.appleDoubleSidecar(for: url)
+                throw IconStampError.denied("The ._ file remains at \(sidecar.path).")
+            }
+        } catch {
+            throw IconStampError.incomplete("Rollback incomplete.", error)
+        }
     }
 
     static func clear(
@@ -399,7 +420,7 @@ enum IconStamper {
         report.failedFiles.append(url.lastPathComponent)
         let note = "\(url.lastPathComponent): \(error.localizedDescription)"
         if case .incomplete? = error as? IconStampError {
-            report.notes.insert(note, at: 0)
+            report.addPriorityNote(note)
         } else {
             report.notes.append(note)
         }
@@ -424,14 +445,15 @@ enum IconStamper {
         }
     }
 
-    /// A nil result means the file already had metadata that could be ours or
-    /// belong to another tool. Leave it alone in either case.
+    /// A nil result means the file has existing metadata that prevents stamping.
     private static func applyStamp(_ fork: Data, to file: StampFile, url: URL, io: StampIO) throws -> Bool? {
         let before = try IconStampPolicy.finderInfo(at: file, io: io)
         guard before.map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true,
-              try io.readAttribute(file.fd, .marker) == nil,
               try io.readAttribute(file.fd, .resourceFork) == nil else {
             return nil
+        }
+        if let marker = try io.readAttribute(file.fd, .marker) {
+            guard try removeOrphanedMarker(marker, from: file, io: io) else { return nil }
         }
         let after = try IconStampPolicy.finderInfo(before, customIcon: true)
         let marker = StampMarker.record(for: fork)
@@ -504,6 +526,10 @@ enum IconStamper {
         guard let marker = try io.readAttribute(file.fd, .marker) else {
             return info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) == true ? .unowned(nil) : .nothingToClear
         }
+        if info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true,
+           try removeOrphanedMarker(marker, from: file, io: io) {
+            return .cleared
+        }
         guard case .icon = StampMarker(marker) else {
             return .unowned("The saved stamp cannot identify the current thumbnail. Metadata was preserved.")
         }
@@ -537,21 +563,42 @@ enum IconStamper {
                 }
                 throw IconStampError.incomplete("Icon removal incomplete.", failure)
             }
-            guard try io.readAttribute(file.fd, .resourceFork) == nil,
-                  try io.readAttribute(file.fd, .marker) == marker else {
-                throw IconStampError.denied("Icon removal incomplete. The resource or stamp metadata changed.")
-            }
-            do {
-                try io.removeAttribute(file.fd, .marker)
-            } catch {
-                throw IconStampError.incomplete("The thumbnail was cleared, but its stamp marker could not be removed.", error)
-            }
-            guard try io.readAttribute(file.fd, .marker) == nil,
-                  try IconStampPolicy.finderInfo(at: file, io: io).map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true else {
-                throw IconStampError.denied("Could not verify complete removal of the thumbnail.")
+            guard try removeMarkerIfOrphaned(marker, from: file, io: io) else {
+                throw IconStampError.denied("Icon removal incomplete. The icon or stamp metadata changed.")
             }
             return .cleared
         }
+    }
+
+    private static func removeOrphanedMarker(_ marker: Data, from file: StampFile, io: StampIO) throws -> Bool {
+        guard StampMarker(marker) != .unknown, try markerIsOrphaned(marker, on: file, io: io) else {
+            return false
+        }
+        return try file.withOwnerWrite(io: io) {
+            try removeMarkerIfOrphaned(marker, from: file, io: io)
+        }
+    }
+
+    private static func markerIsOrphaned(_ marker: Data, on file: StampFile, io: StampIO) throws -> Bool {
+        let info = try IconStampPolicy.finderInfo(at: file, io: io)
+        guard info.map(IconStampPolicy.hasCustomIcon(finderInfo:)) != true,
+              try io.readAttribute(file.fd, .resourceFork) == nil else {
+            return false
+        }
+        return try io.readAttribute(file.fd, .marker) == marker
+    }
+
+    private static func removeMarkerIfOrphaned(_ marker: Data, from file: StampFile, io: StampIO) throws -> Bool {
+        guard try markerIsOrphaned(marker, on: file, io: io) else { return false }
+        do {
+            try io.removeAttribute(file.fd, .marker)
+        } catch {
+            throw IconStampError.incomplete("The remaining stamp marker could not be removed.", error)
+        }
+        guard try io.readAttribute(file.fd, .marker) == nil else {
+            throw IconStampError.denied("Could not verify removal of the stamp marker.")
+        }
+        return true
     }
 
     private static func removeOwnedFork(_ fork: Data, from file: StampFile, io: StampIO) throws {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 @testable import FujikageQL
 
@@ -124,6 +125,53 @@ final class IconFolderStoreTests: XCTestCase {
         XCTAssertFalse(store.busy)
         XCTAssertNil(store.progress)
         XCTAssertEqual(store.status, "Added 1 folder. Choose Apply thumbnails when ready.")
+    }
+
+    func testAppliesOnAPFSWhenSelectedFolderCannotCreateFiles() async throws {
+        let parent = try makeTempDir("local-no-create")
+        let url = try writeRAF(in: parent)
+        let facts = VolumeFacts.inspect(parent)
+        try XCTSkipUnless(facts.disposition == .allow, "Requires a locally allowed volume")
+        let store = IconFolderStore(defaults: makeDefaults())
+        let folder = try store.add(url: parent)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path) }
+
+        await runStamp(store, folder)
+
+        XCTAssertEqual(store.status, "stamped 1.")
+        XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [url.lastPathComponent])
+    }
+
+    func testProbedFolderStillRequiresCreatePermissionWithConsent() async throws {
+        let root = try makeTempDir("probe-no-create")
+        let parent = root.appendingPathComponent("storage.fileprovider", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        let url = try writeRAF(in: parent)
+        let store = IconFolderStore(defaults: makeDefaults())
+        let folder = try store.add(url: parent)
+        store.setAllowSidecars(folder, true)
+        XCTAssertTrue(store.folders[0].allowSidecars, store.status)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path) }
+
+        await runStamp(store, folder)
+
+        XCTAssertTrue(store.status.contains("Could not verify thumbnail metadata"), store.status)
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: url))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [url.lastPathComponent])
+    }
+
+    private func runStamp(_ store: IconFolderStore, _ folder: IconFolder) async {
+        let finished = XCTestExpectation(description: "Apply thumbnails finished")
+        let observation = store.$busy.dropFirst(2).sink { busy in
+            if !busy { finished.fulfill() }
+        }
+        defer { observation.cancel() }
+        store.stamp(folder)
+        let outcome = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
+        XCTAssertEqual(outcome, .completed)
     }
 
     func testResolvedExclusionFollowsRenamedChildAndParent() async throws {

@@ -226,6 +226,93 @@ final class IconStamperTests: XCTestCase {
         XCTAssertNotNil(try IconStampPolicy.stampMarker(at: url))
     }
 
+    func testClearRetriesOrphanedMarkerAfterThumbnailRemoval() throws {
+        let url = try writeRAF(in: try makeTempDir("orphan-retry"))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+        var io = StampIO.live
+        io.removeAttribute = { fd, name in
+            if name == .marker { throw POSIXError(.EIO) }
+            try StampIO.live.removeAttribute(fd, name)
+        }
+
+        XCTAssertEqual(IconStamper.clear(files: [url], denylist: [], io: io).failed, 1)
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
+        XCTAssertNil(try readAttribute(.resourceFork, at: url))
+        XCTAssertNotNil(try readAttribute(.marker, at: url))
+        XCTAssertEqual(IconStamper.clear(files: [url], denylist: []).cleared, 1)
+        XCTAssertNil(try readAttribute(.marker, at: url))
+        XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+    }
+
+    func testApplyAndClearRecoverOrphanedLegacyAndCurrentMarkers() throws {
+        let parent = try makeTempDir("orphan")
+        let markers = [Data("icon".utf8), Data("icon+sidecar".utf8), StampMarker.record(for: Data([0xAA]))]
+        let tag = Data([0x01, 0x02])
+        var info = Data(count: 32)
+        info[9] = 0x02
+        for (index, marker) in markers.enumerated() {
+            let url = try writeRAF(in: parent, name: "orphan-\(index).RAF")
+            try setXAttr("com.example.tag", tag, at: url)
+            try setXAttr(StampAttribute.finderInfo.rawValue, info, at: url)
+            try setXAttr(StampAttribute.marker.rawValue, marker, at: url)
+
+            XCTAssertEqual(IconStamper.clear(files: [url], denylist: []).cleared, 1)
+            XCTAssertEqual(try readAttribute(.finderInfo, at: url), info)
+            XCTAssertEqual(getxattr(url.path, "com.example.tag", nil, 0, 0, 0), tag.count)
+            XCTAssertNil(try readAttribute(.marker, at: url))
+
+            try setXAttr(StampAttribute.marker.rawValue, marker, at: url)
+            XCTAssertEqual(IconStamper.stamp(files: [url], denylist: [], allowSidecars: false).stamped, 1)
+            try assertCurrentStamp(url)
+        }
+    }
+
+    func testApplyAndClearPreserveAmbiguousOrphanedMarkers() throws {
+        let parent = try makeTempDir("uncertain-marker")
+        let unknown = try writeRAF(in: parent, name: "unknown.RAF")
+        let forked = try writeRAF(in: parent, name: "forked.RAF")
+        let flagged = try writeRAF(in: parent, name: "flagged.RAF")
+        let fork = Data([0xAA])
+        let knownMarker = StampMarker.record(for: fork)
+        let unknownMarker = Data("unknown".utf8)
+        try setXAttr(StampAttribute.marker.rawValue, unknownMarker, at: unknown)
+        try setXAttr(StampAttribute.marker.rawValue, knownMarker, at: forked)
+        try setXAttr(StampAttribute.resourceFork.rawValue, fork, at: forked)
+        var info = Data(count: 32)
+        info[8] = 0x04
+        try setXAttr(StampAttribute.finderInfo.rawValue, info, at: flagged)
+        try setXAttr(StampAttribute.marker.rawValue, knownMarker, at: flagged)
+
+        let urls = [unknown, forked, flagged]
+        XCTAssertEqual(IconStamper.clear(files: urls, denylist: []).notOurs, 3)
+        XCTAssertEqual(IconStamper.stamp(files: urls, denylist: [], allowSidecars: false).stamped, 0)
+        XCTAssertEqual(try readAttribute(.marker, at: unknown), unknownMarker)
+        XCTAssertEqual(try readAttribute(.marker, at: forked), knownMarker)
+        XCTAssertEqual(try readAttribute(.resourceFork, at: forked), fork)
+        XCTAssertEqual(try readAttribute(.marker, at: flagged), knownMarker)
+        XCTAssertEqual(try readAttribute(.finderInfo, at: flagged), info)
+    }
+
+    func testClearRechecksOrphanedMarkerAfterWriteAccessIsPrepared() throws {
+        let url = try writeRAF(in: try makeTempDir("orphan-replaced"))
+        let replacement = Data("changed".utf8)
+        try setXAttr(StampAttribute.marker.rawValue, Data("icon".utf8), at: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        var io = StampIO.live
+        io.changeMode = { fd, mode in
+            try StampIO.live.changeMode(fd, mode)
+            if mode & S_IWUSR != 0 {
+                try StampIO.live.writeAttribute(fd, .marker, replacement, XATTR_REPLACE)
+            }
+        }
+
+        let report = IconStamper.clear(files: [url], denylist: [], io: io)
+        XCTAssertEqual(report.cleared, 0)
+        XCTAssertEqual(report.notOurs, 1)
+        XCTAssertEqual(try readAttribute(.marker, at: url), replacement)
+        XCTAssertEqual(posixMode(url), 0o444)
+    }
+
     func testFailedSidecarRollbackRetainsOwnershipForClear() throws {
         let url = try writeRAF(in: try makeTempDir("rollback-retry"))
         var io = sidecarAppearsAfterStamp()
@@ -311,6 +398,39 @@ final class IconStamperTests: XCTestCase {
         XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: first), "rolled back")
         XCTAssertNil(try IconStampPolicy.stampMarker(at: first))
         XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: second), "stopped before the second file")
+    }
+
+    func testIncompleteSidecarRollbackIsProminentAndStopsTheBatch() throws {
+        let parent = try makeTempDir("rollback-status")
+        let earlier = try (1...3).map { index in
+            let url = try writeRAF(in: parent, name: "skip-\(index).RAF")
+            try setXAttr(StampAttribute.resourceFork.rawValue, Data([0xAA]), at: url)
+            return url
+        }
+        let failed = try writeRAF(in: parent, name: "unexpected.RAF")
+        let later = try writeRAF(in: parent, name: "later.RAF")
+        let sidecar = IconStampPolicy.appleDoubleSidecar(for: failed)
+        let payload = Data([0x00, 0x05, 0x16, 0x07, 0xCC])
+        let io = StampIO(sidecarExists: { url in
+            if url == failed, try IconStampPolicy.hasCustomIcon(at: url),
+               try !StampIO.live.sidecarExists(url) {
+                try payload.write(to: sidecar, options: .withoutOverwriting)
+            }
+            return try StampIO.live.sidecarExists(url)
+        })
+
+        let report = IconStamper.stamp(files: earlier + [failed, later], denylist: [], allowSidecars: false, io: io)
+        XCTAssertEqual(report.skipped, 3)
+        XCTAssertEqual(report.stamped, 0)
+        XCTAssertEqual(report.failed, 1)
+        let firstNote = try XCTUnwrap(report.notes.first)
+        XCTAssertTrue(firstNote.contains("Rollback incomplete"), report.notes.joined(separator: " | "))
+        XCTAssertTrue(firstNote.contains(sidecar.path))
+        XCTAssertTrue(report.message.hasPrefix(firstNote))
+        XCTAssertEqual(try Data(contentsOf: sidecar), payload)
+        XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: failed))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: failed))
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: later))
     }
 
     func testProbeAllowsCleanVolumeAndLeavesPhotoAndDirectoryUntouched() throws {

@@ -28,11 +28,11 @@ Do not apply custom thumbnails to network shares. On NFS, Finder asks the thumbn
 
 The thumbnailer only runs on a Mac with FujikageQL enabled. Applied custom thumbnails travel with the file.
 
-SMB is untested for the thumbnailer. Try without applying custom thumbnails first. Before applying thumbnails, the host tests writing and removing a thumbnail on a temporary file in the selected folder. It checks for `._` files and verifies cleanup before processing RAFs. FAT, exFAT, and File Provider skip unless sidecars are on. The option applies to the selected folder on its current mount for the current app session.
+SMB is untested for the thumbnailer. Try without applying custom thumbnails first. On SMB and other volumes that require a test, the host writes and removes a thumbnail on a temporary file in the selected folder. It checks for `._` files and verifies cleanup before processing RAFs. FAT, exFAT, and File Provider skip unless sidecars are on. The option applies to the selected folder on its current mount for the current app session.
 
 Drop a folder on the window, or choose Add folder. The folder is added without changing its files. Choose Apply thumbnails to walk the tree. Option-drop, Add excluded folder, or Exclude this folder adds an exclusion. Nested exclusions sit under the folder they affect.
 
-Apply thumbnails also writes a `com.epsalmond.fujikage.stamp` xattr that records a digest of the icon’s resource fork. Remove applied thumbnails clears the icon only when the saved stamp still matches. Stamps without a digest, replacement icons, and unreadable metadata stay in place. A `._` file can remain after the icon is removed.
+Apply thumbnails also writes a `com.epsalmond.fujikage.stamp` xattr that records a digest of the icon’s resource fork. Remove applied thumbnails clears the icon only when the saved stamp still matches. Icons with older stamps, replacement icons, and unreadable metadata stay in place. A `._` file can remain after the icon is removed.
 
 AirDrop often lands files mode `0444`. Applying thumbnails adds owner-write for the attribute write, then restores the original mode.
 
