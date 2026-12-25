@@ -24,16 +24,17 @@ const folderPic=`<svg class="folderpic" aria-hidden="true" viewBox="0 0 80 66"><
 const volumes={
  local:{name:'Lake Kawaguchi',path:'/Users/demo/Pictures/Lake Kawaguchi',format:'APFS',icon:'folder'},
  network:{name:'Studio Archive',path:'/Volumes/Studio NAS/Studio Archive',format:'SMB',icon:'network',probe:true},
- external:{name:'Travel SSD',path:'/Volumes/Travel SSD',icon:'disk',companion:true},
+ external:{name:'Travel SSD',path:'/Volumes/Travel SSD',format:'exFAT',icon:'disk',companion:true},
  nfs:{name:'Contact Sheets',path:'/Volumes/Photo Server/Contact Sheets',format:'NFS',icon:'network',skip:true},
  cloud:{name:'Client Proofs',path:'/Users/demo/Cloud Drive/Client Proofs',format:'File Provider',icon:'cloud',skip:true},
- locked:{name:'Camera Card',path:'/Volumes/Camera Card',icon:'lock',locked:true},
+ locked:{name:'Camera Card',path:'/Volumes/Camera Card',format:'Read-only',icon:'lock',locked:true},
 };
 const subfolders = ['Outtakes', 'Day 2', 'Day 3'];
 let folders, selected, view, prev, worked, timer, job, expanded, excludeDraft, restoreFocus;
 const confirmFinder = () => btn('I saw it in Finder', 'worked', 'primary');
 const announce = message => { live.textContent = message; };
 const current=()=>folders[selected];
+const cloudRisk = 'Adding icons can download files or sync metadata across devices.';
 const eligible=(f,remove=false)=>!f.locked&&!f.offline&&(remove||((!f.probe||f.tested)&&(!(f.skip||f.companion)||f.optIn)));
 function save(id) {
  selected = id;
@@ -73,7 +74,13 @@ function warning(f){
  else if(f.locked){title='This volume is read-only.';body='Choose a writable folder to add or remove icons.'}
  else if(f.probe&&!f.tested){title='Check this share first.';body='SMB support varies. Test how this share stores Finder metadata before adding any icons.';extra=btn('Review Test…','probe')}
  else if(f.companion){title='Companion files may appear.';body='This volume may store each custom icon in a separate ._ file beside the RAF. Adding icons requires your approval.';extra=check('Allow ._ files in '+f.name,'Applies only to this saved folder.','optIn')}
- else if(f.skip){title=f.format==='NFS'?'Try Finder first.':'This is a cloud folder.';body=f.format==='NFS'?'Finder may request thumbnails on NFS without custom icons. Adding icons requires your approval.':'Adding icons can download files or sync metadata across devices. Adding icons requires your approval.';extra=check('Allow ._ files in '+f.name,'Applies only to this saved folder.','optIn')}
+ else if (f.skip) {
+   const nfs = f.format === 'NFS';
+   title = nfs ? 'Try Finder first.' : 'This is a cloud folder.';
+   body = nfs ? 'Finder may show thumbnails on NFS without custom icons.' : cloudRisk;
+   const label = nfs ? 'Allow custom icons in ' : 'Allow downloads and metadata sync in ';
+   extra = check(label + f.name, 'Also allows ._ companion files in this folder.', 'optIn');
+ }
  else return '';
  return `<div class="message">${ic(f.locked?'lock':'caution',19)}<div><b>${title}</b><p>${body}</p>${extra}</div></div>`;
 }
@@ -125,6 +132,12 @@ function brand() {
  <figure><img src="${art}" alt="Sun rising behind the mountain"><figcaption>FujikageQL</figcaption></figure></div>
  <div class="dock">${pairs}</div><p>The same mountain at first light.</p></div>`;
 }
+function focusWindow(selector) {
+ const target = (selector && win.querySelector(selector))
+     || win.querySelector('h1') || win.querySelector('.title') || win.querySelector('button');
+ if (target && !target.matches('button, input')) target.tabIndex = -1;
+ target?.focus({ preventScroll: true });
+}
 function show(next, focusSelector) {
  closeSheet();
  proof.querySelector('[data-go=brand]').disabled = next === 'run';
@@ -138,12 +151,7 @@ function show(next, focusSelector) {
  };
  win.className = view;
  win.innerHTML = screens[view]();
- if (!win.hidden) {
-   const target = (focusSelector && win.querySelector(focusSelector))
-       || win.querySelector('h1') || win.querySelector('.title') || win.querySelector('button');
-   if (target && !target.matches('button, input')) target.tabIndex = -1;
-   target?.focus({ preventScroll: true });
- }
+ if (!win.hidden) focusWindow(focusSelector);
  proof.querySelector('#theme').innerHTML = ic(document.body.classList.contains('dark') ? 'sun' : 'moon', 16);
  proof.querySelector('#reset').innerHTML = ic('reset', 15);
 }
@@ -151,7 +159,7 @@ function setMinimized(minimized) {
  win.hidden = minimized;
  restoreWindow.hidden = !minimized;
  if (minimized) restoreWindow.focus();
- else (win.querySelector('h1[tabindex]') || win.querySelector('.title[tabindex]') || win.querySelector('button')).focus();
+ else focusWindow();
 }
 function sheet(id,title,content,controls=btn('Done','dismiss','primary')){
  if(overlay.hidden)restoreFocus=document.activeElement;
@@ -173,13 +181,14 @@ function ask(remove, retry = false) {
  const body = remove ? 'Remove icons that FujikageQL applied and that are still in place.'
      : retry ? 'Retry files that encountered temporary errors. Existing custom icons are skipped.'
      : 'Scan this folder and its included subfolders. Add Finder icons where there’s no custom icon.';
+ const cloud = !remove && f.optIn && f.format === 'File Provider' ? cloudRisk + ' ' : '';
  const companion = remove && (f.probe || f.companion || f.skip)
      ? 'Removal can update ._ companion files. Other metadata is preserved.'
      : !remove && f.optIn ? 'This folder allows ._ companion files.' : '';
  sheet('confirm', title, `<p>${body} Image data stays untouched.</p>
  <p class="tiny folder-path">${f.path}</p>
  ${f.excluded.length ? `<p class="tiny">Excluded: ${f.excluded.map(i => subfolders[i]).join(', ')}</p>` : ''}
- ${companion ? `<p class="tiny warn">${companion}</p>` : ''}`,
+ ${companion ? `<p class="tiny warn">${cloud}${companion}</p>` : ''}`,
  cancel() + btn(remove ? 'Remove Icons' : retry ? 'Retry Failed Files' : 'Add Icons',
      remove ? 'doRemove' : retry ? 'doRetry' : 'doAdd', remove ? 'redfill' : 'primary'));
 }
@@ -352,7 +361,11 @@ document.addEventListener('change',e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){if(!overlay.hidden)closeSheet();else if(!win.hidden && ['help','folders','image','brand','detail','finder-retry','finder-still-blank'].includes(view))commands(win.querySelector('.back').dataset.go);return}
  if(!overlay.hidden&&e.key==='Tab'){const items=[...overlay.querySelectorAll('input,button:not(:disabled)')],a=items[0],z=items[items.length-1];if(e.shiftKey&&document.activeElement===a){e.preventDefault();z.focus()}else if(!e.shiftKey&&document.activeElement===z){e.preventDefault();a.focus()}return}
- if(overlay.hidden&&e.code==='Space'&&['home','worked'].includes(view)&&e.target===document.body){e.preventDefault();commands('space')}
+ const illustrationFocused = e.target === document.body || e.target.matches?.('#window h1');
+ if (overlay.hidden && !win.hidden && e.code === 'Space' && ['home', 'worked'].includes(view) && illustrationFocused) {
+   e.preventDefault();
+   if (!e.repeat) commands('space');
+ }
 });
 document.addEventListener('dragover',e=>{e.preventDefault();if(['home','worked','folders'].includes(view)&&overlay.hidden&&!win.hidden)win.classList.add('drag')});
 document.addEventListener('dragleave',e=>{if(!e.relatedTarget)win.classList.remove('drag')});

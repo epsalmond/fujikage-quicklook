@@ -118,3 +118,61 @@ test('a minimized job continues and saved folder access can be restored', async 
         assert(await page.getByRole('progressbar').isVisible());
     });
 });
+
+test('Space replays the opening illustration with initial heading focus', async () => {
+    await walkthrough(async ({ page }) => {
+        assert.equal(await page.evaluate(() => document.activeElement.tagName), 'H1');
+        await page.keyboard.press('Space');
+        assert(await page.locator('.preview.closed').isVisible());
+    });
+});
+
+test('volume labels populate every example in the folder picker', async () => {
+    await walkthrough(async ({ page, button }) => {
+        await button(/Finder icons/).click();
+        await button('Choose Folder…').click();
+        const dialog = page.getByRole('dialog');
+        assert.match(await dialog.innerText(), /Travel SSD · exFAT/);
+        assert.match(await dialog.innerText(), /Camera Card · Read-only/);
+        await button(/Travel SSD/).click();
+        assert.match(await page.locator('.detail-path').innerText(), /exFAT/);
+    });
+});
+
+test('cloud and NFS consent matches each folder’s described effects', async () => {
+    await walkthrough(async ({ page, button }) => {
+        await button(/Finder icons/).click();
+        await button('Choose Folder…').click();
+        await button(/Client Proofs/).click();
+        const cloud = page.getByRole('checkbox', { name: /Allow downloads and metadata sync in Client Proofs/ });
+        assert.equal(await cloud.count(), 1);
+        assert(await button('Add Icons…').isDisabled());
+        await cloud.check();
+        await button('Add Icons…').click();
+        const dialog = page.getByRole('dialog');
+        assert.match(await dialog.innerText(), /download files or sync metadata/);
+        assert.match(await dialog.innerText(), /\._ companion files/);
+        await button('Cancel').click();
+        await button('Back').click();
+        await button('Add Folder…').click();
+        await button(/Contact Sheets/).click();
+        const nfs = page.getByRole('checkbox', { name: /Allow custom icons in Contact Sheets/ });
+        assert(await button('Add Icons…').isDisabled());
+        await nfs.check();
+        await button('Add Icons…').click();
+        assert.match(await dialog.innerText(), /\._ companion files/);
+        assert.doesNotMatch(await dialog.innerText(), /download|sync/);
+    });
+});
+
+test('restoring a window after minimized completion focuses the result', async () => {
+    await walkthrough(async ({ page, button }) => {
+        await page.clock.install();
+        await page.locator('#jump').selectOption('run');
+        await button('Minimize').click();
+        await page.clock.runFor(13_000);
+        await button('Restore FujikageQL').click();
+        const result = page.getByRole('heading', { name: 'Finished with errors' });
+        assert(await result.evaluate(element => element === document.activeElement));
+    });
+});
