@@ -124,7 +124,8 @@ final class IconFolderStoreTests: XCTestCase {
         XCTAssertEqual(store.folders.map(\.displayPath), [folder.path])
         XCTAssertFalse(store.busy)
         XCTAssertNil(store.progress)
-        XCTAssertEqual(store.status, "Added 1 folder. Choose Apply thumbnails when ready.")
+        XCTAssertEqual(store.status, "Added 1 folder.")
+        XCTAssertEqual(store.latestAddition, store.folders.first?.id)
     }
 
     func testAppliesOnAPFSWhenSelectedFolderCannotCreateFiles() async throws {
