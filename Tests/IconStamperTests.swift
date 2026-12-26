@@ -463,7 +463,7 @@ final class IconStamperTests: XCTestCase {
     func testProbeAllowsCleanVolumeAndLeavesPhotoAndDirectoryUntouched() throws {
         let dir = try makeTempDir("probe-ok")
         let url = try writeRAF(in: dir)
-        try IconStamper.probeVolume(in: dir, on: VolumeMount.inspect(dir), allowSidecars: false)
+        XCTAssertFalse(try IconStamper.probeVolume(in: dir, on: VolumeMount.inspect(dir), allowSidecars: false))
         XCTAssertNil(try IconStampPolicy.stampMarker(at: url))
         XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: url))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [url.lastPathComponent])
@@ -483,7 +483,7 @@ final class IconStamperTests: XCTestCase {
             XCTAssertTrue($0.localizedDescription.contains("._ metadata"))
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
-        try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true, io: io)
+        XCTAssertTrue(try IconStamper.probeVolume(in: dir, on: mount, allowSidecars: true, io: io))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
@@ -675,6 +675,8 @@ final class IconStamperTests: XCTestCase {
             isCancelled: { seen.get() >= 1 }
         )
         XCTAssertTrue(report.cancelled)
+        XCTAssertEqual(report.checked, 1)
+        XCTAssertEqual(report.remaining, 2)
         XCTAssertEqual(report.stamped, 1)
         XCTAssertTrue(try IconStampPolicy.hasCustomIcon(at: urls[0]))
         XCTAssertFalse(try IconStampPolicy.hasCustomIcon(at: urls[1]))

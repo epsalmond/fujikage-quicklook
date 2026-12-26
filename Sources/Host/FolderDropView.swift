@@ -6,11 +6,11 @@ enum FolderDrop {
         NSEvent.modifierFlags.contains(.option)
     }
 
-    static func foldersFromDragPasteboard() -> [URL] {
+    static func fileURLsFromDragPasteboard() -> [URL] {
         let urls = NSPasteboard(name: .drag).readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] ?? []
-        return urls.filter { IconStampPolicy.isStampableFolder($0) }
+        return urls
     }
 }

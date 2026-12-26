@@ -79,11 +79,11 @@ FujikageQL is a native macOS Quick Look utility for Fujifilm RAF files. It displ
 Use the compressed Fujifilm RAF sample attached to this submission. Save it to a local folder on an APFS volume, and keep an extra copy for the optional thumbnail test.
 
 1. Open FujikageQL. If needed, enable its Quick Look extensions in System Settings > General > Login Items & Extensions (the exact extension controls vary by macOS version).
-2. In Finder, select the sample RAF and press Space to see its embedded JPEG. In the app, Choose a RAF… displays the same preview independently of Finder’s extension selection.
-3. To test optional custom Finder icons, add the folder containing the duplicate RAF. Adding the folder does not write to its files. Choose Apply thumbnails.
-4. Open that folder’s menu and choose Remove applied thumbnails… to remove FujikageQL’s applied icon.
+2. In Finder, select the sample RAF and press Space to see its embedded JPEG. In the app, Open a RAF… displays the same preview independently of Finder’s extension selection.
+3. To test optional custom Finder icons, add the folder containing the duplicate RAF. Adding the folder does not write to its files. Choose Add Icons.
+4. Open that folder’s review and choose Remove Icons… to remove FujikageQL’s applied icon.
 
-Thumbnail operations write Finder metadata and a FujikageQL marker, leaving RAF image data unchanged. Start on local APFS; network shares, removable filesystems, and File Provider folders have different metadata behavior. The Allow ._ metadata files option remains off for this test.
+Thumbnail operations write Finder metadata and a FujikageQL marker, leaving RAF image data unchanged. Start on local APFS; network shares, removable filesystems, and File Provider folders have different metadata behavior. The Allow ._ companion files option remains off for this test.
 ```
 
 ## Screenshots and reviewer sample

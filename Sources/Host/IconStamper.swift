@@ -6,6 +6,7 @@ enum IconStampError: Error, LocalizedError {
     case setIconFailed(URL)
     case appleDouble(URL)
     case denied(String)
+    case fileSystem(String, Int32)
     case noRAF
     case incomplete(String, Error)
 
@@ -17,6 +18,9 @@ enum IconStampError: Error, LocalizedError {
             return "Applying a thumbnail created ._ metadata for \(url.lastPathComponent)."
         case .denied(let reason):
             return reason
+        case .fileSystem(let action, let code):
+            let detail = NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
+            return "\(action) failed. \(detail) (errno \(code))."
         case .noRAF:
             return "No .raf files in this folder."
         case .incomplete(let action, let error):
@@ -35,8 +39,12 @@ struct StampReport: Sendable {
     var appleDouble = 0
     var cancelled = false
     var failedFiles: [String] = []
+    var retryablePaths: Set<String> = []
+    var total = 0
+    var checked = 0
+    var testedSidecars: Bool?
     var notes: [String] = []
-    private var priorityNoteCount = 0
+    private(set) var priorityNoteCount = 0
 
     init(cancelled: Bool = false) {
         self.cancelled = cancelled
@@ -47,6 +55,9 @@ struct StampReport: Sendable {
         priorityNoteCount += 1
     }
 
+    var remaining: Int { total - checked }
+    var skippedCount: Int { skipped + notOurs + alreadyStamped }
+
     var message: String {
         let visible = notes.prefix(3)
         let priorities = visible.prefix(priorityNoteCount)
@@ -55,6 +66,11 @@ struct StampReport: Sendable {
     }
 
     var summary: String {
+        if let testedSidecars {
+            return testedSidecars
+                ? "This folder uses ._ companion files. Test files were removed."
+                : "The test did not create ._ companion files. Test files were removed."
+        }
         var parts: [String] = []
         if stamped > 0 { parts.append("stamped \(stamped)") }
         if alreadyStamped > 0 { parts.append("already stamped \(alreadyStamped)") }
@@ -147,9 +163,7 @@ struct StampIO: Sendable {
 }
 
 func currentFileError(_ action: String) -> IconStampError {
-    let code = errno
-    let detail = NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
-    return .denied("\(action) failed. \(detail) (errno \(code)).")
+    .fileSystem(action, errno)
 }
 
 struct StampFile {
@@ -238,13 +252,14 @@ enum IconStamper {
 
     /// Exercises the actual icon and marker operations inside the granted
     /// directory. No source photo is needed, even on a folder of existing icons.
+    @discardableResult
     static func probeVolume(
         in folder: URL,
         on mount: VolumeMount,
         allowSidecars: Bool,
         io: StampIO = .live,
         isCancelled: () -> Bool = { false }
-    ) throws {
+    ) throws -> Bool {
         if isCancelled() { throw CancellationError() }
         do {
             let actual = try VolumeMount.inspect(folder)
@@ -252,7 +267,7 @@ enum IconStamper {
             guard actual == mount else {
                 throw IconStampError.denied("The folder’s volume changed before testing.")
             }
-            try withDisposableFile(in: folder) { url in
+            return try withDisposableFile(in: folder) { url in
                 if isCancelled() { throw CancellationError() }
                 let image = NSImage(size: NSSize(width: 128, height: 128), flipped: false) { rect in
                     NSColor.blue.setFill()
@@ -261,7 +276,7 @@ enum IconStamper {
                 }
                 let fork = try makeIconFork(image)
                 if isCancelled() { throw CancellationError() }
-                try StampFile.withOpen(url) { file in
+                let usesSidecars = try StampFile.withOpen(url) { file in
                     try VolumeMount.checkWritable(file, expected: mount)
                     let hadSidecar = try io.sidecarExists(url)
                     guard let createdSidecar = try applyStamp(fork, to: file, url: url, io: io) else {
@@ -274,8 +289,10 @@ enum IconStamper {
                     if (hadSidecar || createdSidecar || hasSidecar) && !allowSidecars {
                         throw IconStampError.denied("The folder stores Finder metadata in ._ files. Enable ._ metadata files for this folder to apply thumbnails.")
                     }
+                    return hadSidecar || createdSidecar || hasSidecar
                 }
                 if isCancelled() { throw CancellationError() }
+                return usesSidecars
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -295,12 +312,16 @@ enum IconStamper {
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> StampReport {
         var report = StampReport()
+        report.total = files.count
         for (index, url) in files.enumerated() {
             if isCancelled?() == true {
                 report.cancelled = true
                 break
             }
-            progress?(index + 1, files.count, url.lastPathComponent)
+            defer {
+                report.checked = index + 1
+                progress?(report.checked, files.count, url.lastPathComponent)
+            }
             if IconStampPolicy.isDenied(url, prefixes: denylist) {
                 report.skipped += 1
                 continue
@@ -353,6 +374,10 @@ enum IconStamper {
             } catch {
                 recordFailure(error, for: url, in: &report)
                 if case .incomplete? = error as? IconStampError { break }
+                if case .fileSystem(_, let code)? = error as? IconStampError,
+                   [EAGAIN, EBUSY, EIO, ESTALE, ETIMEDOUT].contains(code) {
+                    report.retryablePaths.insert(url.standardizedFileURL.path)
+                }
             }
         }
         return report
@@ -381,12 +406,16 @@ enum IconStamper {
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> StampReport {
         var report = StampReport()
+        report.total = files.count
         for (index, url) in files.enumerated() {
             if isCancelled?() == true {
                 report.cancelled = true
                 break
             }
-            progress?(index + 1, files.count, url.lastPathComponent)
+            defer {
+                report.checked = index + 1
+                progress?(report.checked, files.count, url.lastPathComponent)
+            }
             if IconStampPolicy.isDenied(url, prefixes: denylist) {
                 report.skipped += 1
                 continue

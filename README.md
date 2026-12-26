@@ -24,15 +24,15 @@ A thumbnail extension ships in the same bundle and range-reads the same JPEG. Qu
 
 Stamp local APFS and HFS+ if the icon grid stays empty. Finder icon view on those volumes still uses Apple's RAW thumbnailer for `com.fuji.raw-image` and does not ask FujikageQL. Stamp writes `com.apple.FinderInfo` plus an icns resource fork as extended attributes. Already-stamped files are skipped. RAF bytes do not change.
 
-Do not apply custom thumbnails to network shares. On NFS, Finder asks the thumbnail extension and icons fill in with no xattrs. Applying them there would write `._` AppleDouble files. The host skips NFS unless `Allow ._ metadata files` is on. macOS NFS writes `._` files, not ZFS attributes. SMB with vfs_fruit is the ZFS path.
+Do not apply custom thumbnails to network shares. On NFS, Finder asks the thumbnail extension and icons fill in with no xattrs. Applying them there would write `._` AppleDouble files. The host skips NFS unless `Allow ._ companion files` is on. macOS NFS writes `._` files, not ZFS attributes. SMB with vfs_fruit is the ZFS path.
 
 The thumbnailer only runs on a Mac with FujikageQL enabled. Applied custom thumbnails travel with the file.
 
 SMB is untested for the thumbnailer. Try without applying custom thumbnails first. On SMB and other volumes that require a test, the host writes and removes a thumbnail on a temporary file in the selected folder. It checks for `._` files and verifies cleanup before processing RAFs. FAT, exFAT, and File Provider skip unless sidecars are on. The option applies to the selected folder on its current mount for the current app session.
 
-Drop a folder on the window, or choose Add folder. The folder is added without changing its files. Choose Apply thumbnails to walk the tree. Option-drop, Add excluded folder, or Exclude this folder adds an exclusion. Nested exclusions sit under the folder they affect.
+Open **Finder Icons** and choose a folder, or drop it into the window. Review its path and excluded subfolders before confirming **Add Icons…**. Option-drop or choose **Exclude This Folder** to omit a folder from thumbnail operations.
 
-Apply thumbnails also writes a `com.epsalmond.fujikage.stamp` xattr that records a digest of the icon’s resource fork. Remove applied thumbnails clears the icon only when the saved stamp still matches. Icons with older stamps, replacement icons, and unreadable metadata stay in place. A `._` file can remain after the icon is removed.
+Add Icons also writes a `com.epsalmond.fujikage.stamp` xattr that records a digest of the icon’s resource fork. Remove Icons clears the icon only when the saved stamp still matches. Icons with older stamps, replacement icons, and unreadable metadata stay in place. A `._` file can remain after the icon is removed.
 
 AirDrop often lands files mode `0444`. Applying thumbnails adds owner-write for the attribute write, then restores the original mode.
 
@@ -62,8 +62,12 @@ make test
 qlmanage -p /path/to/file.RAF
 ```
 
-Thumbnail failures are in `~/Library/Containers/com.epsalmond.fujikage.quicklook/Data/Library/Logs/stamp.log`. `Choose a RAF…` extracts the same JPEG the preview extension uses.
+Thumbnail failures are in `~/Library/Containers/com.epsalmond.fujikage.quicklook/Data/Library/Logs/stamp.log`. `Open a RAF…` extracts the same JPEG the preview extension uses.
 
 `FUJIKAGE_TEST_RAF=/path/to/DSCF0001.RAF make test` also runs the real-camera-file test; without it that test skips.
 
 XcodeGen reads `project.yml`. Swift 6, warnings as errors. JPEG parse is `Sources/RAFJPEG`. Preview and thumbnail extensions are `Sources/Preview` and `Sources/Thumbnail`. The drop-target host and stamper are `Sources/Host`. Tests are in `Tests/`.
+
+## Interface design
+
+[First Light’s interactive design](docs/first-light/README.md) documents the Finder setup, preview troubleshooting, and optional icon workflow.

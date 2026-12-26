@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Dock-style mark (padded squircle + loupe). Asset is `QLMark`.
+/// First Light sunrise mark. Asset is `QLMark`.
 struct AppIconMark: View {
     var body: some View {
         Image("QLMark")

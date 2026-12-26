@@ -163,6 +163,29 @@ final class IconFolderStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [url.lastPathComponent])
     }
 
+    func testStorageTestPublishesItsOwnResultAndPreservesPhotos() async throws {
+        let root = try makeTempDir("storage-result")
+        let raf = try writeRAF(in: root)
+        let store = IconFolderStore(defaults: makeDefaults())
+        let folder = try store.add(url: root)
+        let finished = XCTestExpectation(description: "Storage test finished")
+        let observation = store.$busy.dropFirst(2).sink { busy in
+            if !busy { finished.fulfill() }
+        }
+        defer { observation.cancel() }
+
+        store.testStorage(folder)
+        let outcome = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNil(store.activeJob)
+        XCTAssertEqual(store.latestResult?.job.operation, .testStorage)
+        XCTAssertEqual(store.storageResults[folder.id], false, store.status)
+        XCTAssertNil(store.folderResults[folder.id])
+        XCTAssertNil(try IconStampPolicy.stampMarker(at: raf))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [raf.lastPathComponent])
+    }
+
     private func runStamp(_ store: IconFolderStore, _ folder: IconFolder) async {
         let finished = XCTestExpectation(description: "Apply thumbnails finished")
         let observation = store.$busy.dropFirst(2).sink { busy in
@@ -172,6 +195,8 @@ final class IconFolderStoreTests: XCTestCase {
         store.stamp(folder)
         let outcome = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
         XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(store.folderResults[folder.id]?.job.operation, .add)
+        XCTAssertEqual(store.latestResult?.id, store.folderResults[folder.id]?.id)
     }
 
     func testResolvedExclusionFollowsRenamedChildAndParent() async throws {

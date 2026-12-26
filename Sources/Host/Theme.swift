@@ -1,81 +1,99 @@
+import AppKit
 import SwiftUI
 
-/// Blue Lake tokens from Fujikage `packages/design-system/tokens.json` (shipping default).
-enum Theme {
-    static let background = Color(red: 0.008, green: 0.043, blue: 0.078)
-    static let surface2 = Color(red: 0.039, green: 0.102, blue: 0.169)
-    static let hairline = Color(red: 0.082, green: 0.176, blue: 0.271)
-    static let hairline2 = Color(red: 0.180, green: 0.290, blue: 0.369)
-    static let foreground = Color(red: 0.847, green: 0.910, blue: 0.941)
-    static let foreground2 = Color(red: 0.635, green: 0.773, blue: 0.847)
-    static let muted = Color(red: 0.416, green: 0.561, blue: 0.659)
-    static let accent = Color(red: 0.122, green: 0.620, blue: 0.824)
+enum FirstLight {
+    static let window = Color(nsColor: .windowBackgroundColor)
+    static let surface = Color(nsColor: .controlBackgroundColor)
+    static let support = URL(string: "https://github.com/epsalmond/fujikage-quicklook/issues")!
+    static let fujikage = URL(string: "https://fujikage.io/")!
+}
 
-    static let radiusSM: CGFloat = 8
-    static let radiusMD: CGFloat = 12
-    static let micro: CGFloat = 10
-    static let caption: CGFloat = 12
-    static let body: CGFloat = 14
+struct FirstLightHeading: View {
+    let title: String
+    @AccessibilityFocusState private var focused: Bool
 
-    static var nsBackground: NSColor {
-        NSColor(red: 0.008, green: 0.043, blue: 0.078, alpha: 1)
-    }
+    init(_ title: String) { self.title = title }
 
-    static var bodyMono: Font {
-        .system(size: caption, weight: .semibold, design: .monospaced)
+    var body: some View {
+        Text(title)
+            .font(.system(size: 22, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityFocused($focused)
+            .onAppear { focused = true }
     }
 }
 
-struct AccentButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(Theme.bodyMono)
-            .textCase(.uppercase)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 12)
-            .background(Theme.accent)
-            .foregroundStyle(Theme.background)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSM))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSM))
-            .opacity(configuration.isPressed ? 0.78 : 1)
+struct FirstLightSection<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 26)
+        .padding(.vertical, 20)
     }
 }
 
-struct IconToolButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Theme.foreground2)
-            .frame(width: 28, height: 28)
-            .background(Theme.surface2)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+struct FirstLightPanel<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+        }
+        .padding(.horizontal, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FirstLight.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct FirstLightRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fontWeight(.semibold)
+                    Text(subtitle).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 11)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.7 : 1)
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// Paints the window chrome to match Blue Lake. Traffic lights stay system.
+/// Keep the system appearance and the ordinary macOS window controls.
 struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { Self.apply(to: view.window) }
+        DispatchQueue.main.async {
+            view.window?.isMovableByWindowBackground = true
+        }
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        Self.apply(to: view.window)
-    }
-
-    private static func apply(to window: NSWindow?) {
-        guard let window else { return }
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.backgroundColor = Theme.nsBackground
-        window.isMovableByWindowBackground = true
-        window.appearance = NSAppearance(named: .darkAqua)
-    }
+    func updateNSView(_ view: NSView, context: Context) {}
 }

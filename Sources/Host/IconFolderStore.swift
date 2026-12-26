@@ -79,12 +79,36 @@ struct FolderBookmarkAccess: Sendable {
     static let live = FolderBookmarkAccess()
 }
 
+enum FolderOperation: Equatable {
+    case add, remove, testStorage
+}
+
+struct FolderJob: Identifiable, Equatable {
+    let id: UUID
+    let folderID: UUID
+    let operation: FolderOperation
+}
+
+struct FolderResult: Identifiable {
+    let job: FolderJob
+    let report: StampReport?
+    let error: String?
+
+    var id: UUID { job.id }
+}
+
 @MainActor
 final class IconFolderStore: ObservableObject {
     @Published private(set) var folders: [IconFolder] = []
     @Published var status: String = ""
     @Published private(set) var busy = false
     @Published private(set) var progress: StampProgress?
+    @Published private(set) var activeJob: FolderJob?
+    @Published private(set) var stopping = false
+    @Published private(set) var latestResult: FolderResult?
+    @Published private(set) var folderResults: [UUID: FolderResult] = [:]
+    @Published private(set) var storageResults: [UUID: Bool] = [:]
+    @Published private(set) var latestAddition: UUID?
 
     private let foldersKey = "iconFolders"
     private let denylistKey = "iconDenylist"
@@ -137,18 +161,24 @@ final class IconFolderStore: ObservableObject {
         load()
     }
 
-    func addFolder(kind: FolderKind = .stamp) {
+    func addFolder(kind: FolderKind = .stamp, under parent: IconFolder? = nil) {
+        guard !busy else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = kind == .ignore ? "Exclude" : "Add"
+        panel.prompt = kind == .ignore ? "Exclude" : "Choose"
+        panel.directoryURL = parent.map { URL(fileURLWithPath: $0.displayPath, isDirectory: true) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            _ = try add(url: url, kind: kind)
+            if let parent, !Self.isNested(url.path, under: parent.displayPath) {
+                throw IconStampError.denied("Choose a subfolder of the selected folder.")
+            }
+            let folder = try add(url: url, kind: kind)
+            if kind == .stamp { latestAddition = folder.id }
             status = kind == .ignore
                 ? "Excluded \(url.lastPathComponent)."
-                : "Added \(url.lastPathComponent). Choose Apply thumbnails when ready."
+                : ""
         } catch {
             status = error.localizedDescription
         }
@@ -182,7 +212,11 @@ final class IconFolderStore: ObservableObject {
                 note = facts.summary
             }
         }
-        if let existing { sidecarConsent.removeValue(forKey: existing.id) }
+        if let existing {
+            sidecarConsent.removeValue(forKey: existing.id)
+            storageResults.removeValue(forKey: existing.id)
+            folderResults.removeValue(forKey: existing.id)
+        }
         folders.removeAll { $0.displayPath == path }
         let folder = IconFolder(
             bookmark: bookmark,
@@ -199,20 +233,18 @@ final class IconFolderStore: ObservableObject {
     func handleDrop(_ urls: [URL], ignore: Bool = false) {
         let dropped = urls.filter { IconStampPolicy.isStampableFolder($0) }
         guard !dropped.isEmpty else { return }
-        var added = 0
+        var added: [IconFolder] = []
         for url in dropped {
             do {
-                _ = try add(url: url, kind: ignore ? .ignore : .stamp)
-                added += 1
+                added.append(try add(url: url, kind: ignore ? .ignore : .stamp))
             } catch {
                 status = error.localizedDescription
                 return
             }
         }
-        let noun = added == 1 ? "folder" : "folders"
-        status = ignore
-            ? "Excluded \(added) \(noun)."
-            : "Added \(added) \(noun). Choose Apply thumbnails when ready."
+        let noun = added.count == 1 ? "folder" : "folders"
+        status = ignore ? "Excluded \(added.count) \(noun)." : "Added \(added.count) \(noun)."
+        if !ignore { latestAddition = added.last?.id }
     }
 
     func clearStatus() {
@@ -220,11 +252,14 @@ final class IconFolderStore: ObservableObject {
     }
 
     func stop() {
+        if busy { stopping = true }
         job?.cancel()
         runLoop?.cancel()
     }
 
     func remove(_ folder: IconFolder) {
+        folderResults.removeValue(forKey: folder.id)
+        storageResults.removeValue(forKey: folder.id)
         sidecarConsent.removeValue(forKey: folder.id)
         folders.removeAll { $0.id == folder.id }
         save()
@@ -259,13 +294,75 @@ final class IconFolderStore: ObservableObject {
         save()
     }
 
-    func stamp(_ folder: IconFolder) {
+    func facts(for folder: IconFolder) throws -> VolumeFacts {
+        let url = try resolveAndAccess(folder, quietly: true)
+        defer { bookmarkAccess.stop(url) }
+        return VolumeFacts.inspect(url)
+    }
+
+    func exclusions(in folder: IconFolder) -> [IconFolder] {
+        folders.filter { $0.kind == .ignore && Self.isNested($0.displayPath, under: folder.displayPath) }
+    }
+
+    func reauthorize(_ folder: IconFolder) {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Restore Access"
+        panel.message = "Choose the saved folder again."
+        let savedURL = URL(fileURLWithPath: folder.displayPath, isDirectory: true).standardizedFileURL
+        panel.directoryURL = savedURL.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let selectedURL = url.standardizedFileURL
+        guard selectedURL.path == savedURL.path else {
+            status = "Choose the original folder. To use a different location, add it as a new folder."
+            return
+        }
+        do {
+            let accessed = selectedURL.startAccessingSecurityScopedResource()
+            defer { if accessed { selectedURL.stopAccessingSecurityScopedResource() } }
+            let bookmark = try selectedURL.bookmarkData(
+                options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil
+            )
+            guard let index = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+            folders[index].bookmark = bookmark
+            setAllowSidecars(folder, false)
+            storageResults.removeValue(forKey: folder.id)
+            status = ""
+            save()
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func stamp(_ folder: IconFolder, retrying paths: Set<String>? = nil) {
         guard folder.kind == .stamp else { return }
-        replaceJob { await self.performStamp(folder) }
+        replaceJob { await self.performStamp(folder, retrying: paths) }
     }
 
     func clear(_ folder: IconFolder) {
         replaceJob { await self.performClear(folder) }
+    }
+
+    func testStorage(_ folder: IconFolder) {
+        guard folder.kind == .stamp else { return }
+        replaceJob {
+            self.storageResults.removeValue(forKey: folder.id)
+            await self.run(folder, operation: .testStorage) { resolved, _, _, handle in
+                let mount = try VolumeFacts.inspect(resolved).writableMount()
+                do {
+                    let usesSidecars = try IconStamper.probeVolume(
+                        in: resolved, on: mount, allowSidecars: true, isCancelled: { handle.isCancelled }
+                    )
+                    var report = StampReport()
+                    report.testedSidecars = usesSidecars
+                    return report
+                } catch is CancellationError {
+                    return StampReport(cancelled: true)
+                }
+            }
+        }
     }
 
     /// One job at a time. A new request cancels the running job and starts
@@ -281,8 +378,8 @@ final class IconFolderStore: ObservableObject {
         }
     }
 
-    private func performStamp(_ folder: IconFolder) async {
-        await run(folder, usesSidecarConsent: true) { resolved, consent, denylist, handle in
+    private func performStamp(_ folder: IconFolder, retrying paths: Set<String>?) async {
+        await run(folder, operation: .add, usesSidecarConsent: true) { resolved, consent, denylist, handle in
             handle.report(.listing)
             let facts = VolumeFacts.inspect(resolved)
             let allow = consent != nil
@@ -299,7 +396,11 @@ final class IconFolderStore: ObservableObject {
                 isCancelled: { handle.isCancelled }
             )
             if handle.isCancelled { return StampReport(cancelled: true) }
-            if files.isEmpty { throw IconStampError.noRAF }
+            let targets = paths.map { paths in files.filter { paths.contains($0.standardizedFileURL.path) } } ?? files
+            if targets.isEmpty {
+                if paths != nil { throw IconStampError.denied("No failed RAFs remain in the selected scope.") }
+                throw IconStampError.noRAF
+            }
             StampLog.notice(
                 "stamp \(resolved.path) fstype=\(facts.fstype) local=\(facts.isLocal) files=\(files.count) sidecars=\(allow)"
             )
@@ -315,7 +416,7 @@ final class IconFolderStore: ObservableObject {
             }
             try verifyScope()
             return IconStamper.stamp(
-                files: files,
+                files: targets,
                 denylist: denylist,
                 allowSidecars: allow,
                 mount: mount,
@@ -334,7 +435,7 @@ final class IconFolderStore: ObservableObject {
     }
 
     private func performClear(_ folder: IconFolder) async {
-        await run(folder) { resolved, _, denylist, handle in
+        await run(folder, operation: .remove) { resolved, _, denylist, handle in
             handle.report(.listing)
             let mount = try VolumeFacts.inspect(resolved).writableMount()
             let files = IconStamper.rafFiles(
@@ -362,6 +463,7 @@ final class IconFolderStore: ObservableObject {
 
     private func run(
         _ folder: IconFolder,
+        operation: FolderOperation,
         usesSidecarConsent: Bool = false,
         work: @escaping @Sendable (URL, FolderStorageIdentity?, [String], JobHandle) throws -> StampReport
     ) async {
@@ -374,11 +476,14 @@ final class IconFolderStore: ObservableObject {
             }
         }
         job = handle
+        let operationJob = FolderJob(id: jobID, folderID: folder.id, operation: operation)
+        activeJob = operationJob
+        stopping = false
         busy = true
         progress = .listing
 
         let consent = usesSidecarConsent ? sidecarConsent[folder.id] : nil
-        var note = folder.lastNote
+        var result: FolderResult
         do {
             let resolved = try resolveAndAccess(folder)
             defer { bookmarkAccess.stop(resolved) }
@@ -390,7 +495,7 @@ final class IconFolderStore: ObservableObject {
                 throw IconStampError.denied("The folder or volume changed. Enable ._ metadata files again if needed.")
             }
             StampLog.notice("access \(resolved.path)")
-            let report = try await withResolvedDenylist { denylist in
+            let execute: ([String]) async throws -> StampReport = { denylist in
                 try await withCheckedThrowingContinuation { continuation in
                     IconStamper.queue.async {
                         do {
@@ -401,20 +506,32 @@ final class IconFolderStore: ObservableObject {
                     }
                 }
             }
-            note = report.message
-            status = note
-            StampLog.notice("done \(folder.displayPath) \(note)")
+            let report = if operation == .testStorage {
+                try await execute([])
+            } else {
+                try await withResolvedDenylist(execute)
+            }
+            result = FolderResult(job: operationJob, report: report, error: nil)
+            StampLog.notice("done \(folder.displayPath) \(report.message)")
         } catch {
-            note = error.localizedDescription
-            status = note
+            result = FolderResult(job: operationJob, report: nil, error: error.localizedDescription)
             StampLog.error("job \(folder.displayPath) \(error.stampDetail)")
         }
+        latestResult = result
+        status = result.error ?? result.report?.message ?? ""
         if let i = folders.firstIndex(where: { $0.id == folder.id }) {
-            folders[i].lastNote = note
-            save()
+            if operation == .testStorage {
+                storageResults[folder.id] = result.report?.testedSidecars
+            } else {
+                folderResults[folder.id] = result
+                folders[i].lastNote = status
+                save()
+            }
         }
         if job?.id == jobID {
             busy = false
+            stopping = false
+            activeJob = nil
             progress = nil
             job = nil
         }
@@ -442,11 +559,13 @@ final class IconFolderStore: ObservableObject {
     /// Start the security scope before refreshing a stale bookmark. Reinstall
     /// marks bookmarks stale; `bookmarkData` without access throws
     /// "The file couldn’t be opened."
-    private func resolveAndAccess(_ folder: IconFolder) throws -> URL {
+    private func resolveAndAccess(_ folder: IconFolder, quietly: Bool = false) throws -> URL {
         var stale = false
+        let options: URL.BookmarkResolutionOptions = quietly
+            ? [.withSecurityScope, .withoutUI, .withoutMounting] : [.withSecurityScope]
         let url = try URL(
             resolvingBookmarkData: folder.bookmark,
-            options: [.withSecurityScope],
+            options: options,
             relativeTo: nil,
             bookmarkDataIsStale: &stale
         )
