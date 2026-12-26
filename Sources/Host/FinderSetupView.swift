@@ -28,7 +28,7 @@ struct FinderHome: View {
                             confirmFinder()
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
                 }
                 .controlSize(.large)
             }
@@ -164,7 +164,7 @@ struct FinderHelp: View {
                 Button("Only the Icons Are Blank", action: showFolders).buttonStyle(.link)
                 Spacer()
                 Button("I Saw It in Finder", action: confirmFinder)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
             }
         }
     }
@@ -206,7 +206,7 @@ struct RAFPreviewScreen: View {
                 Spacer()
                 Button("Open Another…", action: chooseRAF)
                 Button("Retry This RAF in Finder", action: retry)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
             }
         }
     }
@@ -229,7 +229,7 @@ struct FinderRetry: View {
                 Button("Still Blank in Finder", action: stillBlank)
                 Spacer()
                 Button("I Saw It in Finder", action: confirmFinder)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
             }
         }
     }

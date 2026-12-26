@@ -22,7 +22,7 @@ struct FinderFolders: View {
                     Text("You’ll review it before anything changes.")
                         .foregroundStyle(.secondary)
                     Button("Choose Folder…") { store.addFolder() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(FirstLightPrimaryButton())
                         .disabled(store.busy)
                 }
                 .frame(maxWidth: .infinity)
@@ -243,7 +243,7 @@ struct FolderReview: View {
                         .disabled(!canAdd || store.busy)
                 }
                 Button("Add Icons…") { confirmation = .add }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
                     .disabled(!canAdd || store.busy)
             }
             if let result = latestFolderResult {
@@ -532,7 +532,7 @@ struct FolderResultScreen: View {
             HStack {
                 Spacer()
                 Button("Done", action: done)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(FirstLightPrimaryButton())
                     .keyboardShortcut(.defaultAction)
             }
         }

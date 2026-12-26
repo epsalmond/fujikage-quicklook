@@ -108,6 +108,7 @@ struct ContentView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .fixedSize()
                 .accessibilityLabel("Help")
                 .disabled(iconStore.busy)
             }
@@ -168,7 +169,7 @@ struct ContentView: View {
                     Link("Open Support…", destination: FirstLight.support)
                     Spacer()
                     Button("Check Setup Again", action: showHelp)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(FirstLightPrimaryButton())
                 }
             }
         case .folders:

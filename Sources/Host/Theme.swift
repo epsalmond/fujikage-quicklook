@@ -85,6 +85,33 @@ struct FirstLightRow: View {
     }
 }
 
+struct FirstLightPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.medium)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 5)
+            .frame(minHeight: 25)
+            .foregroundStyle(.white)
+            .background(
+                Color(red: 0, green: 0.36, blue: 0.72)
+                    .opacity(enabled ? (configuration.isPressed ? 0.84 : 1) : 0.5),
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .overlay {
+                if focused {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .padding(-3)
+                }
+            }
+            .contentShape(Rectangle())
+    }
+}
+
 /// Keep the system appearance and the ordinary macOS window controls.
 struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
