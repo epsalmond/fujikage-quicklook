@@ -188,7 +188,8 @@ struct RAFPreview {
 
 struct RAFPreviewScreen: View {
     let preview: RAFPreview
-    let chooseRAF: () -> Void
+    let openAnother: () -> Void
+    let hasQueuedRAFs: Bool
     let retry: () -> Void
 
     var body: some View {
@@ -204,7 +205,7 @@ struct RAFPreviewScreen: View {
                     Text(preview.summary).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Open Another…", action: chooseRAF)
+                Button(hasQueuedRAFs ? "Open Next RAF" : "Open Another…", action: openAnother)
                 Button("Retry This RAF in Finder", action: retry)
                     .buttonStyle(FirstLightPrimaryButton())
             }

@@ -9,11 +9,13 @@ struct ContentView: View {
     }
 
     @EnvironmentObject private var iconStore: IconFolderStore
+    @EnvironmentObject private var appDelegate: AppDelegate
     @AppStorage("confirmedFinderPreview") private var finderConfirmed = false
     @State private var page: Page = .home
     @State private var previewOrigin: Page = .home
     @State private var preview: RAFPreview?
     @State private var previewError: String?
+    @State private var queuedRAFs: [URL] = []
     @State private var result: FolderResult?
     @State private var dropTargeted = false
 
@@ -45,10 +47,16 @@ struct ContentView: View {
                 page = .folder(id)
             }
         }
-        .onChange(of: iconStore.latestResult?.id) { _, _ in
-            guard let latest = iconStore.latestResult, page == .folder(latest.job.folderID) else { return }
-            showResult(latest)
-            iconStore.clearStatus()
+        .onChange(of: iconStore.busy) { _, busy in
+            guard !busy else { return }
+            if let latest = iconStore.latestResult, page == .folder(latest.job.folderID) {
+                showResult(latest)
+                iconStore.clearStatus()
+            }
+            openIncomingItems()
+        }
+        .onChange(of: appDelegate.pendingURLs, initial: true) { _, _ in
+            openIncomingItems()
         }
         .onExitCommand {
             if iconStore.busy {
@@ -57,15 +65,15 @@ struct ContentView: View {
                 goBack()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRAF)) { note in
-            if let url = note.object as? URL { load(url, from: .home) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .chooseRAF)) { _ in chooseRAF() }
         .onReceive(NotificationCenter.default.publisher(for: .finderHelp)) { _ in showHelp() }
         .alert("Couldn’t open the RAF preview", isPresented: Binding(
             get: { previewError != nil },
             set: { if !$0 { previewError = nil } }
         )) {
+            if !queuedRAFs.isEmpty {
+                Button("Open Next RAF", action: openNextQueuedRAF)
+            }
             Button("Try Another…") { chooseRAF() }
             Button("Dismiss", role: .cancel) {}
         } message: {
@@ -150,7 +158,12 @@ struct ContentView: View {
             )
         case .preview:
             if let preview {
-                RAFPreviewScreen(preview: preview, chooseRAF: chooseRAF, retry: { page = .finderRetry })
+                RAFPreviewScreen(
+                    preview: preview,
+                    openAnother: queuedRAFs.isEmpty ? chooseRAF : openNextQueuedRAF,
+                    hasQueuedRAFs: !queuedRAFs.isEmpty,
+                    retry: { page = .finderRetry }
+                )
             }
         case .finderRetry:
             if let preview {
@@ -177,7 +190,10 @@ struct ContentView: View {
         case .folder(let id):
             if let folder = iconStore.folders.first(where: { $0.id == id }) {
                 if let job = iconStore.activeJob, job.folderID == id {
-                    FolderProgressScreen(folder: folder, operation: job.operation)
+                    FolderProgressScreen(
+                        folder: folder, operation: job.operation,
+                        hasQueuedFinderItems: !appDelegate.pendingURLs.isEmpty
+                    )
                 } else {
                     FolderReview(
                         folder: folder,
@@ -239,10 +255,37 @@ struct ContentView: View {
             return true
         }
         if let raf = urls.first(where: IconStampPolicy.isRAF) {
-            load(raf, from: page == .preview ? previewOrigin : page)
+            load(raf, from: previewEntryPage)
             return true
         }
         return false
+    }
+
+    private var previewEntryPage: Page {
+        switch page {
+        case .preview, .finderRetry, .finderStillBlank: previewOrigin
+        default: page
+        }
+    }
+
+    private func openIncomingItems() {
+        guard !iconStore.busy, !appDelegate.pendingURLs.isEmpty else { return }
+        let incoming = appDelegate.takePendingURLs()
+        let folders = incoming.filter(IconStampPolicy.isStampableFolder)
+        let rafs = incoming.filter(IconStampPolicy.isRAF)
+        if !folders.isEmpty {
+            if rafs.isEmpty { page = .folders }
+            iconStore.handleDrop(folders, showReview: rafs.isEmpty)
+        }
+        if !rafs.isEmpty {
+            queuedRAFs.append(contentsOf: rafs)
+            openNextQueuedRAF()
+        }
+    }
+
+    private func openNextQueuedRAF() {
+        guard !queuedRAFs.isEmpty else { return }
+        load(queuedRAFs.removeFirst(), from: previewEntryPage)
     }
 
     private func chooseRAF() {
@@ -253,7 +296,7 @@ struct ContentView: View {
             .compactMap { $0 }
         panel.allowedContentTypes = types.isEmpty ? [.data] : types
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        load(url, from: page == .preview ? previewOrigin : page)
+        load(url, from: previewEntryPage)
     }
 
     private func load(_ url: URL, from origin: Page) {

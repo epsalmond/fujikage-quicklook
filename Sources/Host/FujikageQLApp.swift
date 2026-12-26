@@ -2,37 +2,21 @@ import AppKit
 import SwiftUI
 
 extension Notification.Name {
-    static let openRAF = Notification.Name("FujikageQL.openRAF")
     static let chooseRAF = Notification.Name("FujikageQL.chooseRAF")
     static let finderHelp = Notification.Name("FujikageQL.finderHelp")
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var iconStore: IconFolderStore?
-    private var pendingURLs: [URL] = []
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published private(set) var pendingURLs: [URL] = []
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let iconStore else {
-            pendingURLs.append(contentsOf: urls)
-            return
-        }
-        let folders = urls.filter(IconStampPolicy.isStampableFolder)
-        if !folders.isEmpty, !iconStore.busy {
-            iconStore.handleDrop(folders)
-        }
-        if let url = urls.first(where: IconStampPolicy.isRAF) {
-            NotificationCenter.default.post(name: .openRAF, object: url)
-        }
+        pendingURLs.append(contentsOf: urls)
     }
 
-    func connect(_ store: IconFolderStore) {
-        iconStore = store
-        let pending = pendingURLs
-        pendingURLs.removeAll()
-        if !pending.isEmpty {
-            application(NSApp, open: pending)
-        }
+    func takePendingURLs() -> [URL] {
+        defer { pendingURLs.removeAll() }
+        return pendingURLs
     }
 }
 
@@ -45,7 +29,7 @@ struct FujikageQLApp: App {
         WindowGroup("FujikageQL") {
             ContentView()
                 .environmentObject(iconStore)
-                .task { appDelegate.connect(iconStore) }
+                .environmentObject(appDelegate)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 580, height: 495)

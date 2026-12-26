@@ -230,7 +230,7 @@ final class IconFolderStore: ObservableObject {
         return folder
     }
 
-    func handleDrop(_ urls: [URL], ignore: Bool = false) {
+    func handleDrop(_ urls: [URL], ignore: Bool = false, showReview: Bool = true) {
         let dropped = urls.filter { IconStampPolicy.isStampableFolder($0) }
         guard !dropped.isEmpty else { return }
         var added: [IconFolder] = []
@@ -244,7 +244,7 @@ final class IconFolderStore: ObservableObject {
         }
         let noun = added.count == 1 ? "folder" : "folders"
         status = ignore ? "Excluded \(added.count) \(noun)." : "Added \(added.count) \(noun)."
-        if !ignore { latestAddition = added.last?.id }
+        if !ignore && showReview { latestAddition = added.last?.id }
     }
 
     func clearStatus() {
@@ -294,8 +294,8 @@ final class IconFolderStore: ObservableObject {
         save()
     }
 
-    func facts(for folder: IconFolder) throws -> VolumeFacts {
-        let url = try resolveAndAccess(folder, quietly: true)
+    func facts(for folder: IconFolder, allowMounting: Bool = false) throws -> VolumeFacts {
+        let url = try resolveAndAccess(folder, quietly: !allowMounting)
         defer { bookmarkAccess.stop(url) }
         return VolumeFacts.inspect(url)
     }
@@ -350,7 +350,7 @@ final class IconFolderStore: ObservableObject {
         replaceJob {
             self.storageResults.removeValue(forKey: folder.id)
             await self.run(folder, operation: .testStorage) { resolved, _, _, handle in
-                let mount = try VolumeFacts.inspect(resolved).writableMount()
+                let mount = try VolumeFacts.inspect(resolved).stampMount(allowSidecars: false)
                 do {
                     let usesSidecars = try IconStamper.probeVolume(
                         in: resolved, on: mount, allowSidecars: true, isCancelled: { handle.isCancelled }
@@ -483,7 +483,7 @@ final class IconFolderStore: ObservableObject {
         progress = .listing
 
         let consent = usesSidecarConsent ? sidecarConsent[folder.id] : nil
-        var result: FolderResult
+        let result: FolderResult
         do {
             let resolved = try resolveAndAccess(folder)
             defer { bookmarkAccess.stop(resolved) }

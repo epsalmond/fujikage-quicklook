@@ -164,6 +164,27 @@ final class IconFolderStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [url.lastPathComponent])
     }
 
+    func testStandaloneStorageTestRefusesFileProviderBeforeTesting() async throws {
+        let root = try makeTempDir("denied-storage-test")
+        let folderURL = root.appendingPathComponent("client.fileprovider", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: false)
+        let store = IconFolderStore(defaults: makeDefaults())
+        let folder = try store.add(url: folderURL)
+        let finished = XCTestExpectation(description: "Denied storage test finished")
+        let observation = store.$busy.dropFirst(2).sink { busy in
+            if !busy { finished.fulfill() }
+        }
+        defer { observation.cancel() }
+
+        store.testStorage(folder)
+        let outcome = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNil(store.storageResults[folder.id])
+        XCTAssertTrue(store.latestResult?.error?.contains("File Provider") == true, store.status)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folderURL.path), [])
+    }
+
     func testStorageTestPublishesItsOwnResultAndPreservesPhotos() async throws {
         let root = try makeTempDir("storage-result")
         let raf = try writeRAF(in: root)

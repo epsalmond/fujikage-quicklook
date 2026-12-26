@@ -35,7 +35,7 @@ The metadata-file option applies to the selected folder on its current mount for
 
 ## Troubleshooting and GitHub support
 
-If a saved folder becomes unavailable, use **Reauthorize…** to select the same folder. Add a new folder if the location changed. If an excluded folder cannot be opened, restore access or remove and re-add that exclusion before retrying. When reporting a preview problem, include the camera model, RAF compression mode if known, macOS version, app version, error text, and whether **Open a RAF…** works. For thumbnail problems, also include the volume type and metadata-file setting.
+If a saved volume is disconnected, use **Try Again** in its folder review to reconnect. Use **Reauthorize…** if access to the same folder needs restoring. Add a new folder if the location changed. If an excluded folder cannot be opened, restore access or remove and re-add that exclusion before retrying. When reporting a preview problem, include the camera model, RAF compression mode if known, macOS version, app version, error text, and whether **Open a RAF…** works. For thumbnail problems, also include the volume type and metadata-file setting.
 
 Local thumbnail-operation diagnostics are at:
 

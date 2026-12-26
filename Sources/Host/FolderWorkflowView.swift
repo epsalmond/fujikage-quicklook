@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct FinderFolders: View {
@@ -99,7 +100,7 @@ struct FolderReview: View {
 
     private var canTest: Bool {
         guard let facts, canWrite else { return false }
-        return facts.disposition != .allow
+        return facts.disposition == .probeRequired
     }
 
     private var latestFolderResult: FolderResult? { store.folderResults[folder.id] }
@@ -108,8 +109,11 @@ struct FolderReview: View {
         FirstLightSection {
             heading
             if let accessError {
-                notice("Folder access needed", detail: accessError) {
-                    Button("Reauthorize…", action: reauthorize)
+                notice("Folder unavailable", detail: accessError) {
+                    HStack {
+                        Button("Try Again") { refresh(allowMounting: true) }
+                        Button("Reauthorize…", action: reauthorize)
+                    }
                 }
             } else if folder.kind == .ignore {
                 notice("Excluded folder", detail: "Thumbnail operations skip this folder and its contents.") {
@@ -129,7 +133,10 @@ struct FolderReview: View {
                     .textSelection(.enabled)
             }
         }
-        .onAppear(perform: refresh)
+        .onAppear { refresh() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)
+            .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification))
+            .receive(on: RunLoop.main)) { _ in refresh() }
         .sheet(isPresented: $showExclusions) { exclusions }
         .alert(confirmationTitle(confirmation), isPresented: Binding(
             get: { confirmation != nil },
@@ -186,8 +193,8 @@ struct FolderReview: View {
             if facts.mount?.isReadOnly == true {
                 notice("This volume is read-only.", detail: "Choose a writable folder to add or remove icons.") { EmptyView() }
             } else if facts.mount == nil {
-                notice("Storage unavailable", detail: "Reconnect the volume and restore access to this folder.") {
-                    Button("Reauthorize…", action: reauthorize)
+                notice("Storage unavailable", detail: "Reconnect the volume and try again.") {
+                    Button("Try Again") { refresh(allowMounting: true) }
                 }
             } else if needsConsent || canTest {
                 notice(storageTitle(facts), detail: storageDetail(facts)) {
@@ -323,9 +330,9 @@ struct FolderReview: View {
         }
     }
 
-    private func refresh() {
+    private func refresh(allowMounting: Bool = false) {
         do {
-            facts = try store.facts(for: folder)
+            facts = try store.facts(for: folder, allowMounting: allowMounting)
             accessError = nil
         } catch {
             facts = nil
@@ -435,6 +442,7 @@ struct FolderProgressScreen: View {
     @EnvironmentObject private var store: IconFolderStore
     let folder: IconFolder
     let operation: FolderOperation
+    let hasQueuedFinderItems: Bool
 
     var body: some View {
         FirstLightSection {
@@ -451,6 +459,10 @@ struct FolderProgressScreen: View {
                 .foregroundStyle(.secondary)
             } else {
                 ProgressView(operation == .testStorage ? "Checking Finder metadata…" : "Preparing the folder…")
+            }
+            if hasQueuedFinderItems {
+                Text("Finder items are waiting to open.")
+                    .foregroundStyle(.secondary)
             }
             HStack {
                 Text(store.stopping ? "Waiting for the operation to finish." : "Completed changes will be kept if you stop.")
