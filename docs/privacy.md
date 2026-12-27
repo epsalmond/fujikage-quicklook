@@ -1,6 +1,6 @@
 # FujikageQL privacy
 
-Applies to FujikageQL 1.0 for macOS. Updated October 12, 2026.
+Applies to FujikageQL 1.0 for macOS. Updated December 27, 2026.
 
 FujikageQL is developed by Eric Psalmond.
 
@@ -8,26 +8,33 @@ FujikageQL processes Fujifilm RAF files on your Mac. It reads the JPEG preview e
 
 ## Local settings and diagnostics
 
-The app saves selected folders, excluded folders, their paths, security-scoped bookmarks, and recent operation notes in local app settings. The “Allow ._ companion files” permission stays in memory for the selected folder on its current mounted volume and expires when the app session ends or the volume is unmounted. Bookmarks let the sandboxed app access folders you selected in later sessions. “Forget Folder” removes that saved folder entry; it does not delete the folder or remove applied thumbnails.
+FujikageQL saves folder selections, exclusions, paths, and recent operation notes on your Mac. It uses security-scoped bookmarks to reopen folders you selected. **Forget Folder…** removes the saved entry and leaves the folder and its icons in place.
 
-The host app writes local diagnostic messages to macOS logging and to:
+Permission to create companion files stays in memory for the selected folder on its current volume. It expires when the app session ends or the volume is unmounted.
+
+The app writes diagnostics to the macOS system log and the following local file.
 
 ```text
 ~/Library/Containers/com.epsalmond.fujikage.quicklook/Data/Library/Logs/stamp.log
 ```
 
-These messages can include file names, full folder paths, filesystem details, operation results, and errors. The thumbnail extension also writes file paths and errors to macOS logging, visible in Console under the subsystem `com.epsalmond.fujikage.quicklook`. Logs do not contain the photo itself. FujikageQL does not automatically send these logs to the developer. The text log is replaced after it exceeds approximately 512 KB; macOS controls retention of its own logs.
+These messages can include file names, full folder paths, filesystem details, operation results, and errors. The thumbnail extension also writes file paths and errors to macOS logging, visible in Console under the subsystem `com.epsalmond.fujikage.quicklook`. Logs do not contain the photo itself. FujikageQL does not automatically send these logs to the developer. The text log is replaced after it exceeds approximately 512 KB. macOS controls retention of its own logs.
 
 ## Changes to selected files
 
-Previewing a RAF does not write to it. “Add Icons” writes a custom Finder icon using Finder metadata and a resource fork, stored as extended attributes where supported, plus the `com.epsalmond.fujikage.stamp` marker. On some volumes this metadata can be stored in an AppleDouble `._` file beside the RAF. The “Allow ._ companion files” option controls whether the app permits sidecars. On volumes that require a test, the app tests writing and removing the icon and marker on a temporary file in the selected folder and verifies cleanup.
+Previewing a RAF does not write to it. Adding or removing icons changes file metadata and leaves the image data untouched.
 
-Applying or removing thumbnails does not rewrite the RAF image data. For a file without owner-write permission, the app may temporarily add that permission to write metadata, then restore the original mode. “Remove Icons” compares the current icon’s resource fork to a digest in the FujikageQL marker. Icons with older stamps, replacement icons, and unreadable metadata stay in place. A recognized stamp can be removed after its custom icon and resource data are gone. A `._` file can remain after removal, preserving any other metadata it stores. Metadata attached to a photo can travel with it when you copy or share the file.
+- **Add Icons…** writes Finder metadata, a resource fork containing the icon, and a `com.epsalmond.fujikage.stamp` marker. On some volumes, the app first tests these operations on a temporary file in the selected folder and checks that cleanup succeeded.
+- **Remove Icons…** checks the icon against the digest in the marker. It skips replacement icons, older stamps, and unreadable metadata. It can clear a recognized leftover marker when the icon and its resource data are already gone.
+
+To write metadata, the app may temporarily grant the file owner write permission, then restore the original permissions.
+
+Metadata can travel with a photo when you copy or share it. Some volumes store extended attributes in an AppleDouble `._` file beside the photo. This file can remain after icon removal because it may hold other metadata. See [Network shares](network-shares.md) for the folder permissions and storage test.
 
 ## Files and websites outside the app
 
 Files you select on a network share or in a cloud-managed folder are accessed through macOS. Your storage service may transfer or synchronize those files and their metadata under its own policies.
 
-Clicking the help button opens a website in your browser. Visiting support pages or submitting an issue involves the website or GitHub; information you choose to submit there is separate from the app’s local processing. [GitHub issues](https://github.com/epsalmond/fujikage-quicklook/issues) are public, so review photos, paths, and logs before posting them.
+Links in the Help menu open in your browser. Visiting support pages or submitting an issue involves the website or GitHub. Information you submit there is separate from the app’s local processing. [GitHub issues](https://github.com/epsalmond/fujikage-quicklook/issues) are public, so review photos, paths, and logs before posting them.
 
 For questions about this policy, use the [FujikageQL support page](support.md).

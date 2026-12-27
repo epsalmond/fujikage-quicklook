@@ -1,4 +1,6 @@
-# FujikageQL · First Light
+# First Light design prototype
+
+This is a browser mockup used to design FujikageQL. For the Mac app, see [installation](../../README.md#install) and [support](../support.md).
 
 Open [index.html](index.html) in a browser, keeping the files in this folder together. The prototype runs offline with sample files and in-memory state. Finder, System Settings, file selection, and icon changes are simulated. **Jump to…** below the app window loads a sample scenario and resets the session.
 

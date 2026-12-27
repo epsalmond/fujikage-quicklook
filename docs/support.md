@@ -1,48 +1,45 @@
 # FujikageQL support
 
-FujikageQL brings Quick Look previews to Fujifilm `.raf` files, including compressed RAF files. It displays the JPEG stored in the file, rather than decoding RAW sensor data. It requires macOS 14 or later; support depends on a readable embedded JPEG, not a promise of compatibility with every camera or RAW format.
-
-For help, bug reports, and feature requests, use [GitHub Issues](https://github.com/epsalmond/fujikage-quicklook/issues). Search existing issues first, then open an issue if you need help with something not already covered.
-
-## Install a GitHub download
-
-Download the ZIP from [GitHub Releases](https://github.com/epsalmond/fujikage-quicklook/releases), unzip it in Finder, and drag **FujikageQL.app** into **Applications**. Open FujikageQL once from Applications before trying a RAF preview. For updates, quit FujikageQL and replace the installed app.
+[Install or update FujikageQL](../README.md#install) · [Network shares](network-shares.md) · [Report an issue](https://github.com/epsalmond/fujikage-quicklook/issues)
 
 ## Preview a RAF
 
-1. Open FujikageQL after installing it.
-2. If Finder previews are missing, enable FujikageQL in **System Settings → General → Login Items & Extensions**. The extension controls may be in a separate **Extensions** section on your macOS version.
-3. Select a RAF in Finder and press **Space**. You can also choose **Open a RAF…** in FujikageQL to check its embedded JPEG directly.
+Select a RAF in Finder and press **Space**. If you see a file information card instead of the photo, try these steps.
 
-An unreadable or missing embedded JPEG produces an error. FujikageQL is a preview tool; it does not develop, edit, or convert RAW sensor data.
+1. Open FujikageQL from **Applications**. Choose **No Preview?** or **Finder Help…**, then **Open System Settings**.
+2. Under **General → Login Items & Extensions → Quick Look**, enable **FujikageQL Preview** and **FujikageQL Thumbnails**. If your version of macOS uses a different layout, search Settings for **Extensions**.
+3. Close the preview, select the file in Finder, and press **Space** again.
+4. If it’s still blank, choose **Open a RAF…** in FujikageQL and select the same file. If the photo opens, choose **Retry This RAF in Finder → Show This RAF in Finder**, then press **Space**.
+
+If the app also can’t open the file, try a different RAF. FujikageQL needs a readable embedded JPEG. For files on a server or in cloud storage, try a local copy to check whether access is the problem.
 
 ## Optional Finder thumbnails
 
-Try Quick Look and Finder first. If Finder’s icon grid remains blank on a local APFS or HFS+ volume:
+Quick Look previews and Finder icons work independently. In Finder’s icon view, choose **View → Show View Options** and enable **Show icon preview**. If the grid still shows generic icons, try custom icons.
 
-1. Open **Finder Icons** and choose a folder, or drop it into the app. The review screen shows its path and storage before you confirm any changes.
-2. Review **Excluded Subfolders**. Use **Add Excluded Subfolder…**, Option-drag a folder, or **Exclude This Folder** to omit folders from thumbnail operations.
-3. Choose **Add Icons** for the folder. This processes RAF files in it and its subfolders, respecting exclusions. Start with a small folder of duplicate files.
-4. To undo applied icons, open the folder review, choose **Remove Icons…**, and confirm. **Forget Folder** only forgets the folder selection.
+1. Open **Finder Icons** and choose a folder, or drop it into the app. Selecting a folder doesn’t change your files.
+2. Check the folder path. The app includes subfolders automatically. Use **Excluded Subfolders** to leave out any you want to skip.
+3. Choose **Add Icons…** and confirm. The app skips existing custom icons. If some files fail, **View Last Result** shows the outcome. **Retry Failed Files…** appears when a retry is available.
 
-Applying thumbnails writes Finder metadata, a resource fork, and the FujikageQL marker. It does not rewrite the RAF image data. Existing custom icons are skipped. Removal requires the current icon’s resource fork to match the saved stamp. FujikageQL skips icons with older stamps, replacement icons, and files whose icon ownership it cannot verify. When the icon and its resource data are already gone, FujikageQL can remove a recognized leftover stamp. It preserves other metadata, including metadata in any remaining `._` file.
+To undo the changes, choose **Remove Icons…** in the folder review. FujikageQL checks each icon against its saved record and leaves replacements and unverifiable icons in place. To stop remembering the folder without removing icons, choose **Forget Folder…** from the folder menu.
 
 ## Network and removable volumes
 
-Use Finder without applying custom thumbnails first on network shares. Finder can request the thumbnail extension on NFS; applying custom icons there normally creates AppleDouble `._` files. FujikageQL skips NFS, FAT/exFAT, and detected File Provider folders unless **Allow ._ companion files** is enabled. On SMB and other uncertain volumes, choose **Review Test…** before adding icons. When storage requires a test, the app tests the icon and stamp on a temporary file in the selected folder, checks for `._` files, and verifies that the temporary files have been removed. If the test or cleanup fails, the app stops before applying thumbnails to any RAFs. SMB thumbnail behavior has not been verified across servers. Local APFS and HFS+ volumes apply thumbnails directly. Read-only volumes cannot accept metadata writes.
+- **SMB or NFS** — Follow the [network share checklist](network-shares.md) before adding icons.
+- **FAT or exFAT** — Enable **Allow ._ companion files** only if you want the drive to store extra metadata files beside your photos.
+- **Cloud folders** — **Allow downloads and metadata sync** lets the provider download files and sync icon changes. This also permits companion files.
+- **Read-only volumes** — You can preview readable RAFs. Adding or removing icons requires write access.
 
-The metadata-file option applies to the selected folder on its current mount for this app session. Enable it again after reopening FujikageQL or remounting the volume. Whether icons persist depends on the filesystem or cloud provider. Network files must remain reachable, and cloud files may need downloading by their provider.
+For a disconnected volume, reconnect it and choose **Try Again**. If folder access has expired, use **Reauthorize…** to select the same folder. If you moved it, add the new location.
 
 ## Troubleshooting and GitHub support
 
-If a saved volume is disconnected, use **Try Again** in its folder review to reconnect. Use **Reauthorize…** if access to the same folder needs restoring. Add a new folder if the location changed. If an excluded folder cannot be opened, restore access or remove and re-add that exclusion before retrying. When reporting a preview problem, include the camera model, RAF compression mode if known, macOS version, app version, error text, and whether **Open a RAF…** works. For thumbnail problems, also include the volume type and metadata-file setting.
+[Open a GitHub issue](https://github.com/epsalmond/fujikage-quicklook/issues) with your macOS and FujikageQL versions, the camera model, compression setting if known, and any error message. Include whether **Open a RAF…** works and where the files are stored.
 
-Local thumbnail-operation diagnostics are at:
+For thumbnail problems, look in Console under `com.epsalmond.fujikage.quicklook` or use **Go → Go to Folder…** in Finder to open the log folder. Look for `stamp.log`.
 
 ```text
-~/Library/Containers/com.epsalmond.fujikage.quicklook/Data/Library/Logs/stamp.log
+~/Library/Containers/com.epsalmond.fujikage.quicklook/Data/Library/Logs/
 ```
 
-The thumbnail extension also logs to macOS Console under `com.epsalmond.fujikage.quicklook`. Logs can contain full file paths.
-
-[GitHub Issues](https://github.com/epsalmond/fujikage-quicklook/issues) is the support channel for FujikageQL. Issues are public; review photos and logs for private information before attaching them. See the [privacy page](privacy.md) for details on local settings, logs, and file metadata.
+Issues are public. Remove private paths and filenames from logs or screenshots before posting. See [Privacy](privacy.md) for what the app stores.
