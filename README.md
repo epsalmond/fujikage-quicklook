@@ -1,18 +1,22 @@
 # FujikageQL
 
-macOS Quick Look host for Fujifilm `.raf`. Spacebar preview reads the JPEG Fuji already stored in the file. It does not decode the sensor payload. It does not rewrite the RAF data fork.
+Select a Fujifilm `.RAF` file in Finder and press **Space**. FujikageQL shows the JPEG embedded in the file, even for compressed RAFs. If Finder shows generic icons, you can add photo thumbnails to the RAFs in a folder you choose.
 
-[Website](https://fujikage.io/#quicklook) · [Support and usage](docs/support.md) · [Privacy](docs/privacy.md)
+[Download for macOS](https://github.com/epsalmond/fujikage-quicklook/releases/latest) · [Website](https://fujikage.io/#quicklook) · [Support and usage](docs/support.md) · [Privacy](docs/privacy.md)
 
-Apple's Quick Look handles uncompressed RAF and fails on compressed RAF. This is a native Mac app. Fujikage on Mac is Designed for iPad, so that binary cannot host Quick Look extensions.
+![Three RAF thumbnails in Finder beside a Quick Look preview of the selected tree photograph](docs/screenshots/finder-quick-look.png)
 
 ## Install
 
-Download the ZIP from [GitHub Releases](https://github.com/epsalmond/fujikage-quicklook/releases), unzip it in Finder, and drag **FujikageQL.app** into **Applications**. Open the app once from Applications, then follow the [preview instructions](docs/support.md#preview-a-raf) to enable its Quick Look extensions if needed. For updates, quit FujikageQL and replace the installed app.
+FujikageQL runs on Apple silicon and Intel Macs with macOS 14 or later.
+
+Download the [latest macOS ZIP](https://github.com/epsalmond/fujikage-quicklook/releases/latest), unzip it in Finder, and drag **FujikageQL.app** into **Applications**. Open the app once, then follow the [preview instructions](docs/support.md#preview-a-raf) to enable its Quick Look extensions if needed. To update, quit FujikageQL and replace the installed app.
 
 ## Preview
 
-The extractor range-reads the 92-byte header plus the JPEG. It does not pull the rest of the file.
+FujikageQL is a native Mac app that hosts the Quick Look extensions. It runs independently of Fujikage for iPad.
+
+For a preview, FujikageQL reads only the 92-byte header and the embedded JPEG. It leaves the RAW sensor data untouched.
 
 Header layout matches exiftool `Image::ExifTool::FujiFilm::RAFHeader` in `FujiFilm.pm` and dcraw `parse_fuji`: magic `FUJIFILMCCD-RAW` at byte 0, JPEG offset `u32-BE` at `0x54`, length at `0x58`.
 

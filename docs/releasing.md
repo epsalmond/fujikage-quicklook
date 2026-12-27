@@ -1,6 +1,6 @@
 # Preparing releases
 
-FujikageQL has two distribution paths: a Developer ID app in a notarized ZIP for GitHub downloads, and a signed installer package for App Store Connect. Both use the same universal macOS archive and preserve the version/build in `project.yml` (currently 1.0 / 3). `make release` remains a local development-signed build; it is not a distributable release.
+GitHub downloads use a notarized Developer ID app in a ZIP. App Store Connect uses a signed installer package. Both distribution paths use a universal macOS archive and preserve the version and build number in `project.yml`. Use `make release` only for local development builds.
 
 The Python 3 standard-library helper below uses Xcode's archive/export flow. It never uploads to App Store Connect, changes a developer account, installs the app, creates a tag, or publishes to GitHub. It does not use `-allowProvisioningUpdates`; install the required certificates/private keys and profiles separately. Run from the repository root on macOS with Xcode and XcodeGen available.
 
@@ -34,7 +34,7 @@ The following command submits to Apple's notarization service. Run it only when 
 ```sh
 python3 scripts/release/release.py notarize build/release/direct/FujikageQL.app \
   --keychain-profile EXISTING_PROFILE_NAME \
-  --output build/release/FujikageQL-1.0-3-macOS.zip
+  --output build/release/FujikageQL-1.0-4-macOS.zip
 ```
 
 The helper ZIPs the exported app, waits for `notarytool --wait` to return `Accepted`, staples and validates the app, verifies signatures again, and assesses it with `spctl`. It then rebuilds the final ZIP from the stapled app, extracts it into a fresh temporary directory, repeats signature/ticket/assessment checks, and writes a `.zip.sha256` file. The submission ZIP is temporary; publish only the final ZIP and checksum after release authorization. Do not notarize an App Store package.
@@ -69,9 +69,15 @@ The Mac App Store price is configured as free in 175 regions. App Store Connect 
 
 The source-supported App Privacy answer is **Data Not Collected**: RAF/JPEG processing, settings/bookmarks, and diagnostic logs stay on-device, and the app includes no analytics, built-in network client, or photo uploads. Apple’s [privacy definitions](https://developer.apple.com/app-store/app-privacy-details/) exclude solely on-device processing from collection. Apple’s [privacy-manifest documentation](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files) excludes native macOS from the required-reason API declaration requirement, so `UserDefaults` does not make a manifest mandatory for this submission. Data-collection disclosures apply on every platform. There are no declared third-party runtime dependencies; XcodeGen is a build tool.
 
-The in-app support link is `https://fujikage.io/#quicklook`, the FujikageQL section of the Fujikage website. The owner has approved a real RAF photo for this release and screenshot capture is in progress. Keep the RAF and its private local path out of the public repository; the approved icon is retained.
+The in-app support link is `https://fujikage.io/#quicklook`, the FujikageQL section of the Fujikage website. The [Finder screenshot](screenshots/finder-quick-look.png) shows the selected RAF alongside its Quick Look preview. Keep the original RAFs, review recording, and private local paths out of the public repository.
 
-## Release status: October 12, 2026
+## GitHub release history
+
+[First Light, version 1.0 build 4](https://github.com/epsalmond/fujikage-quicklook/releases/tag/v1.0-build.4) uses Xcode’s Developer ID notarization flow. The notarized export and the app extracted from the final ZIP both passed signature checks, ticket validation, Gatekeeper assessment, and `syspolicy_check distribution`. The [original 1.0 release](https://github.com/epsalmond/fujikage-quicklook/releases/tag/v1.0) contains build 3.
+
+## Historical submission notes from October 12, 2026
+
+These notes describe build 2 before the first GitHub release.
 
 Distribution signing and App ID setup are complete. App Store Connect record `6822129984` exists, required agreements are complete, and the app is configured free in 175 regions. The public repository exists and Eric Psalmond’s copyright is recorded. Provisioning profiles remain optional for the current native App Store capabilities.
 
